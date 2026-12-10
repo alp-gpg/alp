@@ -23,7 +23,7 @@ struct GPGHelperFileOpsValidationTests {
     }
 
     @Test
-    func `validateFileOpPaths rejects identical input + output`() throws {
+    func `validateFileOpPaths rejects identical input + output`() {
         // Even if the file exists, refusing same-path keeps an accidental
         // helper invocation from silently clobbering the source.
         let url = FileManager.default.temporaryDirectory

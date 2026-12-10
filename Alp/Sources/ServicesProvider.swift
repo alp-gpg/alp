@@ -245,8 +245,7 @@ final class ServicesProvider: NSObject {
                 guard let choice = await RecipientPickerWindow.present(
                     keys: candidates,
                     fileName: input.lastPathComponent,
-                ) else { return }
-                guard let output = promptSave(
+                ), let output = promptSave(
                     title: "Save encrypted file",
                     defaultName: "\(input.lastPathComponent).gpg",
                     relativeTo: input,

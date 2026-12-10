@@ -39,7 +39,7 @@ struct GPGTamperResistanceTests {
     }
 
     @Test
-    func `decrypting random bytes fails cleanly`() async throws {
+    func `decrypting random bytes fails cleanly`() async {
         let garbage = Data((0 ..< 2048).map { _ in UInt8.random(in: 0 ... 255) })
         await #expect(throws: (any Error).self) {
             _ = try await helper._decrypt(garbage)
@@ -59,7 +59,7 @@ struct GPGTamperResistanceTests {
     }
 
     @Test
-    func `encrypt rejects obviously malformed fingerprints`() async throws {
+    func `encrypt rejects obviously malformed fingerprints`() async {
         let plaintext = Data("x".utf8)
         await #expect(throws: (any Error).self) {
             _ = try await helper._encrypt(plaintext, ["--homedir=/tmp/fake"], nil)

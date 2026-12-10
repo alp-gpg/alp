@@ -107,10 +107,8 @@ enum WKDClient {
     /// when the address has no `@`, has whitespace, or has an empty side.
     static func parseEmail(_ email: String) -> (String, String)? {
         let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.contains(where: { $0.isWhitespace || $0 == "<" || $0 == ">" }) else {
-            return nil
-        }
-        guard let atIndex = trimmed.firstIndex(of: "@") else { return nil }
+        guard !trimmed.contains(where: { $0.isWhitespace || $0 == "<" || $0 == ">" }),
+              let atIndex = trimmed.firstIndex(of: "@") else { return nil }
         let local = String(trimmed[..<atIndex])
         let domain = String(trimmed[trimmed.index(after: atIndex)...]).lowercased()
         guard !local.isEmpty, !domain.isEmpty, domain.contains(".") else { return nil }

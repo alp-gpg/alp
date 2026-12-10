@@ -119,7 +119,7 @@ struct XPCRoundtripTests {
     @Test
     func `_importKey throws on malformed payload`() async {
         await #expect(throws: (any Error).self) {
-            _ = try await self.helper._importKey(Data("not a key".utf8))
+            _ = try await helper._importKey(Data("not a key".utf8))
         }
     }
 

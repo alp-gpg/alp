@@ -203,10 +203,8 @@ extension GPGHelper {
                 } else if primaryFingerprint == nil, fields.count > 9 {
                     primaryFingerprint = fields[9]
                 }
-            } else if recordType == "uid" {
-                if fields.count > 9, !fields[9].isEmpty {
-                    primaryUIDs.append(Self.decodeColonField(fields[9]))
-                }
+            } else if recordType == "uid", fields.count > 9, !fields[9].isEmpty {
+                primaryUIDs.append(Self.decodeColonField(fields[9]))
             }
         }
         flushPrimary()

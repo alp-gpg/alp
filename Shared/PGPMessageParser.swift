@@ -32,10 +32,8 @@ struct PGPMessageParser {
         else { return nil }
 
         // Check for PGP/MIME encrypted
-        if looksLikePGPMIMEEncrypted(text) {
-            if let cipher = extractPGPMIMECiphertext(from: messageData) {
-                return .mime(ciphertext: cipher)
-            }
+        if looksLikePGPMIMEEncrypted(text), let cipher = extractPGPMIMECiphertext(from: messageData) {
+            return .mime(ciphertext: cipher)
         }
 
         // Check for PGP/MIME signed
@@ -51,17 +49,16 @@ struct PGPMessageParser {
         // not be treated as encrypted: that would run gpg, possibly pop
         // pinentry, and show an error banner on perfectly readable mail (§3.3).
         let body = bodyText(text)
-        if body.hasPrefix(Self.beginPGPMessage) {
-            if let cipher = extractInlinePGP(from: text, marker: Self.beginPGPMessage) {
-                return .inline(ciphertext: cipher)
-            }
+        if body.hasPrefix(Self.beginPGPMessage), let cipher = extractInlinePGP(
+            from: text,
+            marker: Self.beginPGPMessage,
+        ) {
+            return .inline(ciphertext: cipher)
         }
 
         // Inline clearsign
-        if body.hasPrefix(Self.beginPGPSigned) {
-            if let body = messageData.nilIfEmpty {
-                return .inlineSigned(signedBody: body)
-            }
+        if body.hasPrefix(Self.beginPGPSigned), let body = messageData.nilIfEmpty {
+            return .inlineSigned(signedBody: body)
         }
 
         return nil
@@ -120,8 +117,8 @@ struct PGPMessageParser {
     }
 
     private func extractPGPMIMESignature(from data: Data) -> (Data, Data)? {
-        guard let text = String(data: data, encoding: .utf8) else { return nil }
-        guard let boundary = extractBoundary(from: text) else { return nil }
+        guard let text = String(data: data, encoding: .utf8),
+              let boundary = extractBoundary(from: text) else { return nil }
 
         // RFC 3156 §5: the detached signature covers the *entire* first MIME
         // part — its headers, body, and exact CRLFs — up to (but not
@@ -130,9 +127,11 @@ struct PGPMessageParser {
         // here changes the hashed bytes and makes genuinely valid signatures
         // (Thunderbird, GnuPG, Proton) read as "Invalid signature". So extract
         // the part as raw bytes, byte-for-byte.
-        guard let body = firstPartRawBytes(in: data, boundary: boundary) else { return nil }
-        guard let sig = extractArmoredBlock(from: text, begin: "-----BEGIN PGP SIGNATURE-----",
-                                            end: "-----END PGP SIGNATURE-----") else { return nil }
+        guard let body = firstPartRawBytes(in: data, boundary: boundary), let sig = extractArmoredBlock(
+            from: text,
+            begin: "-----BEGIN PGP SIGNATURE-----",
+            end: "-----END PGP SIGNATURE-----",
+        ) else { return nil }
         return (body, sig)
     }
 

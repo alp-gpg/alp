@@ -1,3 +1,4 @@
+import CommonCrypto
 import Foundation
 import os.log
 
@@ -141,5 +142,3 @@ private enum SHA256 {
         return Data(digest)
     }
 }
-
-import CommonCrypto

@@ -41,8 +41,7 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
     /// menu invocation) hands us a user-selected URL whose path is
     /// already absolute.
     static func isValidAbsolutePath(_ value: String) -> Bool {
-        guard !value.isEmpty else { return false }
-        guard value.hasPrefix("/") else { return false }
+        guard !value.isEmpty, value.hasPrefix("/") else { return false }
         for scalar in value.unicodeScalars {
             if scalar.value < 0x20 || scalar.value == 0x7F {
                 return false
@@ -60,8 +59,7 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
     /// never contains these. We also require a `.app` bundle so a stray path
     /// can't redirect the shim somewhere unexpected.
     static func isValidBundlePathForShim(_ value: String) -> Bool {
-        guard isValidAbsolutePath(value) else { return false }
-        guard value.hasSuffix(".app") else { return false }
+        guard isValidAbsolutePath(value), value.hasSuffix(".app") else { return false }
         for scalar in value.unicodeScalars {
             switch scalar.value {
             case 0x22, 0x24, 0x5C, 0x60: // " $ \ `
@@ -811,8 +809,9 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
     }
 
     static func isValidEmail(_ value: String) -> Bool {
-        guard (5 ... 254).contains(value.count) else { return false }
-        guard value.firstMatch(of: #/^[^\s<>()@]+@[^\s<>()@]+\.[^\s<>()@]+$/#) != nil else {
+        guard (5 ... 254).contains(value.count),
+              value.firstMatch(of: #/^[^\s<>()@]+@[^\s<>()@]+\.[^\s<>()@]+$/#) != nil
+        else {
             return false
         }
         return true

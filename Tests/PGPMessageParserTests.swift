@@ -357,11 +357,7 @@ struct PGPMessageParserTests {
     }
 
     @Test
-    func `PGP-MIME with extra ciphertext-shaped parts ignores trailing parts`() {
-        // RFC 3156 demands exactly two parts: version + ciphertext.
-        // A malicious sender might tack on a third part that looks
-        // like more ciphertext. The parser uses parts[2] only — the
-        // trailing crud is dropped, not silently forwarded.
+    func `PGP-MIME with extra parts is rejected (RFC 3156 requires exactly two)`() {
         let mime = """
         Content-Type: multipart/encrypted; boundary="b"; protocol="application/pgp-encrypted"
 
@@ -386,13 +382,165 @@ struct PGPMessageParserTests {
 
         --b--
         """
-        guard case let .mime(cipher) = parser.parse(Data(mime.utf8)) else {
-            Issue.record("Expected .mime result")
+        #expect(parser.parse(Data(mime.utf8)) == nil)
+    }
+
+    // MARK: – Audit #5: top-level structure only
+
+    private let sigBlock = "-----BEGIN PGP SIGNATURE-----\nfakesig==\n-----END PGP SIGNATURE-----"
+
+    @Test
+    func `Replayed signed part inside multipart-mixed is not a signature`() {
+        // Attacker mixes Bob's replayed signed part with their own HTML part
+        // that merely mentions multipart/signed and carries Bob's signature.
+        let msg = """
+        Content-Type: multipart/mixed; boundary="mix"
+
+        --mix
+        Content-Type: multipart/signed; boundary="sig"; protocol="application/pgp-signature"
+
+        --sig
+        Content-Type: text/plain
+
+        Bob's replayed words
+
+        --sig
+        Content-Type: application/pgp-signature
+
+        \(sigBlock)
+
+        --sig--
+        --mix
+        Content-Type: text/html
+
+        multipart/signed application/pgp-signature boundary="sig"
+        \(sigBlock)
+        --mix--
+        """
+        #expect(parser.parse(Data(msg.utf8)) == nil)
+    }
+
+    @Test
+    func `Signature must come from part two only`() {
+        // Part 1 contains a signature-looking block; part 2 is not a signature.
+        let msg = """
+        Content-Type: multipart/signed; boundary="s"; protocol="application/pgp-signature"
+
+        --s
+        Content-Type: text/plain
+
+        \(sigBlock)
+
+        --s
+        Content-Type: text/plain
+
+        not a signature
+        --s--
+        """
+        #expect(parser.parse(Data(msg.utf8)) == nil)
+    }
+
+    @Test
+    func `Boundary is taken from the top-level Content-Type only`() {
+        // A boundary= in a body header or a different parameter must not be used.
+        let msg = """
+        Content-Type: multipart/signed; protocol="application/pgp-signature"; boundary=real
+        X-Note: boundary="fake"
+
+        --real
+        Content-Type: text/plain
+
+        hi
+
+        --real
+        Content-Type: application/pgp-signature
+
+        \(sigBlock)
+
+        --real--
+        """
+        guard case let .mimeSignature(body, _) = parser.parse(Data(msg.utf8)) else {
+            Issue.record("Expected .mimeSignature")
             return
         }
-        let extracted = String(data: cipher, encoding: .utf8) ?? ""
-        #expect(extracted.contains("real-cipher"))
-        #expect(!extracted.contains("attacker-cipher"))
+        #expect((String(data: body, encoding: .utf8) ?? "").contains("hi"))
+    }
+
+    @Test
+    func `Folded headers and uppercase parameters are understood, CRLF and non-UTF8 bytes survive`() {
+        var data = Data((
+            "CONTENT-TYPE: Multipart/Signed;\r\n PROTOCOL=\"Application/PGP-Signature\";\r\n BOUNDARY=\"Bx\"\r\n\r\n" +
+                "preamble\r\n--Bx\r\nContent-Type: text/plain\r\n\r\ncaf"
+        ).utf8)
+        data.append(0xE9) // not valid UTF-8
+        data.append(Data(
+            "\r\n--Bx\r\nContent-Type: application/pgp-signature\r\n\r\n\(sigBlock)\r\n--Bx--\r\nepilogue\r\n".utf8,
+        ))
+        guard case let .mimeSignature(body, sig) = parser.parse(data) else {
+            Issue.record("Expected .mimeSignature")
+            return
+        }
+        #expect(body.last == 0xE9)
+        #expect((String(data: sig, encoding: .utf8) ?? "").hasPrefix("-----BEGIN PGP SIGNATURE-----"))
+    }
+
+    @Test
+    func `Wrong protocol parameter is rejected`() {
+        let msg = """
+        Content-Type: multipart/signed; boundary="s"; protocol="application/x-other"
+
+        --s
+        Content-Type: text/plain
+
+        hi
+
+        --s
+        Content-Type: application/pgp-signature
+
+        \(sigBlock)
+
+        --s--
+        """
+        #expect(parser.parse(Data(msg.utf8)) == nil)
+    }
+
+    @Test
+    func `Clearsign must be the whole body`() {
+        let block = "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nhello\n\(sigBlock)"
+        let ok = "Subject: x\n\n\(block)\n\n"
+        guard case .inlineSigned = parser.parse(Data(ok.utf8)) else {
+            Issue.record("Expected .inlineSigned")
+            return
+        }
+        // Forged text after the signature block, text before it, a second block,
+        // and a non-text/plain top level all disqualify the message.
+        let trailing = "Subject: x\n\n\(block)\nPay Mallory 1000 EUR\n"
+        let leading = "Subject: x\n\nPay Mallory 1000 EUR\n\(block)\n"
+        let doubled = "Subject: x\n\n\(block)\n\(block)\n"
+        let html = "Subject: x\nContent-Type: text/html\n\n\(block)\n"
+        for bad in [trailing, leading, doubled, html] {
+            #expect(parser.parse(Data(bad.utf8)) == nil)
+        }
+    }
+
+    @Test
+    func `Inline encrypted only in a text-plain top level`() {
+        let armor = "-----BEGIN PGP MESSAGE-----\nabc\n-----END PGP MESSAGE-----"
+        #expect(parser.parse(Data("Content-Type: text/html\n\n\(armor)\n".utf8)) == nil)
+        #expect(parser.parse(Data("Content-Type: text/plain; charset=utf-8\n\n\(armor)\n".utf8)) != nil)
+    }
+
+    @Test
+    func `Two Content-Type headers are rejected`() {
+        let msg = """
+        Content-Type: text/plain
+        Content-Type: multipart/signed; boundary="s"; protocol="application/pgp-signature"
+
+        -----BEGIN PGP MESSAGE-----
+        abc
+        -----END PGP MESSAGE-----
+        """
+        #expect(parser.parse(Data(msg.utf8)) == nil)
     }
 }
 

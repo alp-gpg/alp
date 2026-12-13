@@ -9,14 +9,17 @@
 # Required environment:
 #   DEVELOPER_ID_APPLICATION  — signing identity, e.g. "Developer ID Application: Name (TEAMID)"
 #                               (the matching cert + key live in your login keychain)
+#   GPG_SIGNING_KEY           — key id/fingerprint to detached-sign SHA256SUMS
+#                               (docs/VERIFYING.md promises SHA256SUMS.asc with every release)
+#   ALP_UPDATE_PRIVATE_KEY    — base64 Ed25519 update key; falls back to keychain
+#                               item "alp-update" (security add-generic-password -s alp-update -w '<key>')
 # Optional environment:
 #   NOTARY_PROFILE            — notarytool keychain profile (default "alp-notary").
 #                               Create once: xcrun notarytool store-credentials alp-notary \
 #                                 --apple-id you@example.com --team-id 3G6WR6H4M5
 #   APPLE_TEAM_ID             — Team ID for the archive (default 3G6WR6H4M5; not secret)
-#   ALP_UPDATE_PRIVATE_KEY    — base64 Ed25519 update key; falls back to keychain
-#                               item "alp-update" (security add-generic-password -s alp-update -w '<key>')
-#   GPG_SIGNING_KEY           — key id/fingerprint to detached-sign SHA256SUMS
+#   RELEASE_VALID_DAYS        — how long the signed release.json stays valid (default 30);
+#                               after that the updater ignores it, so re-sign before then
 set -euo pipefail
 
 VERSION="${1:-$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//')}"
@@ -27,10 +30,22 @@ fi
 
 NOTARY_PROFILE="${NOTARY_PROFILE:-alp-notary}"
 APPLE_TEAM_ID="${APPLE_TEAM_ID:-3G6WR6H4M5}"
-# Pull the update key from the keychain unless already in env, then export so
-# the sign-release.swift child process inherits it.
-ALP_UPDATE_PRIVATE_KEY="${ALP_UPDATE_PRIVATE_KEY:-$(security find-generic-password -s alp-update -w 2>/dev/null || true)}"
-export ALP_UPDATE_PRIVATE_KEY
+# Pull the update key from the keychain unless already in env. It is NOT
+# exported: only the signing step below receives it, never xcodebuild & co.
+UPDATE_KEY="${ALP_UPDATE_PRIVATE_KEY:-$(security find-generic-password -s alp-update -w 2>/dev/null || true)}"
+unset ALP_UPDATE_PRIVATE_KEY
+RELEASE_VALID_DAYS="${RELEASE_VALID_DAYS:-30}"
+
+# Fail before the long build + notarization, not after it.
+: "${DEVELOPER_ID_APPLICATION:?DEVELOPER_ID_APPLICATION is not set}"
+: "${GPG_SIGNING_KEY:?GPG_SIGNING_KEY is not set (SHA256SUMS.asc is mandatory)}"
+[[ -n "$UPDATE_KEY" ]] || { echo "Error: ALP_UPDATE_PRIVATE_KEY not set and keychain item 'alp-update' missing." >&2; exit 1; }
+[[ "$RELEASE_VALID_DAYS" =~ ^[0-9]+$ ]] || { echo "Error: RELEASE_VALID_DAYS must be a number." >&2; exit 1; }
+for tool in tuist create-dmg gpg python3 swift; do
+    command -v "$tool" >/dev/null || { echo "Error: required tool '$tool' not found." >&2; exit 1; }
+done
+gpg --list-secret-keys "$GPG_SIGNING_KEY" >/dev/null 2>&1 \
+    || { echo "Error: no secret key for GPG_SIGNING_KEY in the keyring." >&2; exit 1; }
 
 echo "==> Building Alp $VERSION"
 
@@ -104,7 +119,7 @@ create-dmg \
     "$APP_PATH"
 
 # Sign DMG
-codesign --force --sign "${DEVELOPER_ID_APPLICATION}" "$DMG_PATH"
+codesign --force --timestamp --sign "${DEVELOPER_ID_APPLICATION}" "$DMG_PATH"
 
 # Notarize and staple the DMG itself so Gatekeeper clears it offline (the
 # common case: a user downloads the DMG directly from the release page).
@@ -124,15 +139,11 @@ DMG_SHA="$(awk '{print $1}' "$SHASUM_PATH")"
 
 # Detached GPG signature on the checksums. Unlike a bare SHA256SUMS (which only
 # defends against corruption, not substitution), a detached GPG signature lets
-# users confirm the checksums came from us — fitting for a GPG app. Best-effort:
-# set GPG_SIGNING_KEY (a key id/fingerprint in the runner keyring) to enable.
-if [[ -n "${GPG_SIGNING_KEY:-}" ]]; then
-    gpg --local-user "$GPG_SIGNING_KEY" --armor --detach-sign \
-        --output "${SHASUM_PATH}.asc" "$SHASUM_PATH"
-    echo "==> Signed checksums at ${SHASUM_PATH}.asc"
-else
-    echo "Note: GPG_SIGNING_KEY not set — SHA256SUMS left unsigned." >&2
-fi
+# users confirm the checksums came from us — fitting for a GPG app. Mandatory:
+# GPG_SIGNING_KEY is checked at the top, and `set -e` aborts if signing fails.
+gpg --local-user "$GPG_SIGNING_KEY" --armor --detach-sign \
+    --output "${SHASUM_PATH}.asc" "$SHASUM_PATH"
+echo "==> Signed checksums at ${SHASUM_PATH}.asc"
 
 # release.json — the manifest the in-app notification-only updater fetches and
 # verifies (Ed25519 over the raw JSON bytes). Emitted with python3 so the JSON
@@ -142,27 +153,25 @@ DOWNLOAD_URL="${RELEASE_DOWNLOAD_URL:-https://github.com/alp-gpg/alp/releases/do
 # Condense CHANGELOG.md's Unreleased section into this before releasing.
 RELEASE_NOTES="${RELEASE_NOTES:-Bug fixes and improvements.}"
 MIN_OS="${MIN_OS:-26.0}"
-python3 - "$VERSION" "$MIN_OS" "$DOWNLOAD_URL" "$DMG_SHA" "$RELEASE_NOTES" > "$RELEASE_JSON" <<'PY'
-import json, sys
-version, min_os, url, sha, notes = sys.argv[1:6]
-json.dump({"version": version, "minOS": min_os, "url": url, "sha256": sha, "notes": notes}, sys.stdout)
+# `expires` bounds how long a captured manifest can be replayed (freeze attack).
+python3 - "$VERSION" "$MIN_OS" "$DOWNLOAD_URL" "$DMG_SHA" "$RELEASE_NOTES" "$RELEASE_VALID_DAYS" > "$RELEASE_JSON" <<'PY'
+import json, sys, datetime
+version, min_os, url, sha, notes, days = sys.argv[1:7]
+expires = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=int(days))).strftime("%Y-%m-%dT%H:%M:%SZ")
+json.dump({"version": version, "minOS": min_os, "url": url, "sha256": sha, "notes": notes, "expires": expires}, sys.stdout)
 PY
 echo "==> Wrote $RELEASE_JSON"
 cat "$RELEASE_JSON"; echo
 
 # Sign release.json with Ed25519 using CryptoKit (no dependencies).
 # The private key is a base64-encoded 32-byte raw Ed25519 seed, provided
-# via the ALP_UPDATE_PRIVATE_KEY env var. The matching public key is
+# via the ALP_UPDATE_PRIVATE_KEY env var (set for this one command only). The matching public key is
 # embedded in the app as AlpUpdatePublicKey in Info.plist; UpdateChecker
 # verifies this base64 signature over the raw release.json bytes.
-if [[ -n "${ALP_UPDATE_PRIVATE_KEY:-}" ]]; then
-    swift scripts/sign-release.swift "$RELEASE_JSON" > "build/release.json.sig"
-    echo "==> release.json.sig:"; cat "build/release.json.sig"
-    echo "==> Commit build/release.json + build/release.json.sig to /docs and push (GitHub Pages serves the feed)."
-else
-    echo "Warning: ALP_UPDATE_PRIVATE_KEY not set and keychain item 'alp-update' missing —" >&2
-    echo "         release.json.sig not produced. See BUILDING.md to generate + store the key." >&2
-fi
+ALP_UPDATE_PRIVATE_KEY="$UPDATE_KEY" swift scripts/sign-release.swift "$RELEASE_JSON" > "build/release.json.sig"
+echo "==> release.json.sig:"; cat "build/release.json.sig"
+echo "==> Commit build/release.json + build/release.json.sig to /docs and push (GitHub Pages serves the feed)."
+echo "==> The manifest expires in ${RELEASE_VALID_DAYS} days; re-run the signing step before then."
 
 echo "==> Done: $DMG_PATH"
 echo "==> Publish:  gh release create v${VERSION} \"$DMG_PATH\" \"$SHASUM_PATH\"*"

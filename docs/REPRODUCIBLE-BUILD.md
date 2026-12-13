@@ -16,8 +16,9 @@ Given the same tag and Xcode version, these inputs are identical:
   the same `Project.swift`.
 - **Dependencies.** None. Alp has no third-party Swift packages; the
   updater (`UpdateChecker`, CryptoKit) is in-house.
-- **Assets and Info.plist.** Committed to the repo; Info.plist differs only
-  in the `DT_*` keys listed below.
+- **Assets and Info.plist.** Committed to the repo; with the version
+  settings passed as in the command below, Info.plist differs only in the
+  `DT_*` keys listed below.
 
 ## What differs (and why)
 
@@ -46,8 +47,14 @@ xcodebuild build \
     -scheme Alp \
     -configuration Release \
     -destination 'platform=macOS' \
+    CURRENT_PROJECT_VERSION=<VERSION> MARKETING_VERSION=<VERSION> \
     CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO
 ```
+
+`scripts/build-release.sh` injects the release version as
+`MARKETING_VERSION` and `CURRENT_PROJECT_VERSION`; the committed defaults
+differ, so omit them and `CFBundleShortVersionString` / `CFBundleVersion`
+will not match the release.
 
 `CODE_SIGNING_ALLOWED=NO` skips signing (and the provisioning-profile
 resolution that would otherwise fail without the maintainer's team

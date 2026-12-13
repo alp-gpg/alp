@@ -80,14 +80,16 @@ struct AddUserIDSheet: View {
         do {
             try await HelperXPCClient.shared.addUserID(
                 fingerprint: key.fingerprint,
-                name: name,
-                email: email,
+                name: name.trimmingCharacters(in: .whitespaces),
+                email: email.trimmingCharacters(in: .whitespaces),
                 comment: trimmedComment.isEmpty ? nil : trimmedComment,
             )
             await onAdded()
             dismiss()
         } catch {
             errorMessage = error.localizedDescription
+            // A timed-out call may still have applied; let the caller reload.
+            if case .xpcUnavailable = error as? GPGError { await onAdded() }
         }
     }
 }

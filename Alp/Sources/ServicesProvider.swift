@@ -247,10 +247,8 @@ final class ServicesProvider: NSObject {
                 let keys = try await HelperXPCClient.shared.listAllKeys()
                 // Field-12 capability letters: lowercase = the primary key's own
                 // capability, UPPERCASE = what the whole key can still do.
-                // Revoked / expired / disabled keys lose the uppercase 'E', so
-                // it is the "usable for encryption" flag.
                 let candidates = keys.filter { key in
-                    !key.fingerprint.isEmpty && key.capabilities.contains("E")
+                    !key.fingerprint.isEmpty && key.isUsable && key.capabilities.contains("E")
                 }
                 guard !candidates.isEmpty else {
                     presentAlert(

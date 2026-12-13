@@ -45,9 +45,14 @@ final class ComposeViewModel {
         var missing: [String] = []
         for addr in allAddresses {
             // A failed lookup counts as missing — it must not hide the warning.
+            // Except ambiguity: "Find Key" would only import yet another match;
+            // encode refuses and says why.
             let email = addr.addressString ?? addr.rawString
-            let found = await (try? GPGXPCClient.shared.publicKeyExists(email: email))?.0 ?? false
-            if !found { missing.append(email) }
+            do {
+                if try await !GPGXPCClient.shared.publicKeyExists(email: email).found { missing.append(email) }
+            } catch {
+                if !GPGError.isAmbiguousRecipient(error) { missing.append(email) }
+            }
         }
         guard generation == refreshGeneration else { return }
         missingKeyEmails = missing

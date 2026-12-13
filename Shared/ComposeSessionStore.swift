@@ -64,7 +64,9 @@ final class ComposeSessionStore {
     /// from MEComposeContext, not from here.
     func state(forContextID contextID: UUID) -> (signerFingerprint: String?, useInlinePGP: Bool) {
         if let state = contextToSession[contextID].flatMap({ sessions[$0] }) {
-            return (state.signerFingerprint, state.useInlinePGP)
+            // nil = the session never loaded a signer (no keys yet): use the
+            // default, or encrypt-to-self silently drops out of the send.
+            return (state.signerFingerprint ?? signerFingerprintFallback, state.useInlinePGP)
         }
         return (signerFingerprintFallback, false)
     }

@@ -81,6 +81,12 @@ extension GPGError {
         }
     }
 
+    /// Whether `error` (as it arrives over XPC) is `.ambiguousRecipient`.
+    static func isAmbiguousRecipient(_ error: Error) -> Bool {
+        let ns = error as NSError
+        return ns.domain == "app.alp.Alp.GPGError" && ns.code == GPGError.ambiguousRecipient("").nsErrorCode
+    }
+
     var asNSError: NSError {
         NSError(
             domain: "app.alp.Alp.GPGError",

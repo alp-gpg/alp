@@ -347,6 +347,22 @@ struct ColonValidityTests {
         #expect(roundTripped.isRevoked)
         #expect(roundTripped.userIDValidity == ["f"])
     }
+
+    @Test
+    func `an expired UID names no recipient unless the whole key expired`() {
+        let uids = ["A <a@example.test>", "Old <old@example.test>"]
+        let live = GPGKeyInfo(fingerprint: Self.fpr, userIDs: uids, capabilities: "scESC", userIDValidity: ["f", "e"])
+        #expect(live.emails == ["a@example.test"])
+        let expired = GPGKeyInfo(
+            fingerprint: Self.fpr, userIDs: uids, capabilities: "sc", expiryDate: Date(timeIntervalSince1970: 0),
+            userIDValidity: [
+                "e",
+                "e",
+            ],
+        )
+        #expect(expired.emails == ["a@example.test", "old@example.test"])
+        #expect(!expired.isUsable)
+    }
 }
 
 // MARK: – Pinentry installer (#3)

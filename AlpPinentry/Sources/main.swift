@@ -21,23 +21,31 @@ private let log = Logger(subsystem: "app.alp.Alp.pinentry", category: "Pinentry"
 private let stdoutHandle = FileHandle.standardOutput
 private let stdinHandle = FileHandle.standardInput
 
-/// Writes raw bytes to gpg-agent over stdout. Returns false when the pipe is
-/// gone — the agent closed the connection because the operation was cancelled,
-/// timed out, or already had what it needed. The deprecated `FileHandle.write(_:)`
-/// instead raises an ObjC `NSFileHandleOperationException` on EPIPE, which is
-/// uncatchable from Swift and aborts the whole process (the crash we saw mid-send).
+/// Writes raw bytes to gpg-agent over stdout, straight from the caller's
+/// buffer (no intermediate copy, so a passphrase buffer can be zeroed right
+/// after). Returns false when the pipe is gone — the agent closed the
+/// connection because the operation was cancelled, timed out, or already had
+/// what it needed. POSIX write never raises, unlike the deprecated
+/// `FileHandle.write(_:)` whose EPIPE exception aborts the process.
 @discardableResult
-private func writeRaw(_ data: Data) -> Bool {
-    do {
-        try stdoutHandle.write(contentsOf: data)
+private func writeRaw(_ bytes: [UInt8]) -> Bool {
+    bytes.withUnsafeBytes { buf in
+        guard let base = buf.baseAddress else { return true }
+        var offset = 0
+        while offset < buf.count {
+            let n = write(STDOUT_FILENO, base + offset, buf.count - offset)
+            if n < 0 {
+                if errno == EINTR { continue }
+                return false
+            }
+            offset += n
+        }
         return true
-    } catch {
-        return false
     }
 }
 
 private func send(_ line: String) {
-    let bytes = (line + "\n").data(using: .utf8) ?? Data()
+    let bytes = Array((line + "\n").utf8)
     // Nothing left to talk to once the agent pipe is closed — exit cleanly
     // rather than crash on the next write.
     if !writeRaw(bytes) {
@@ -57,33 +65,21 @@ private func sendErr(_ code: Int, _ message: String) {
     send("ERR \(code) \(message)")
 }
 
-/// Persistent stdin buffer. The Assuan loop reads one line at a time,
-/// but stdin can deliver multiple lines per `availableData` call —
-/// without this, every line after the first in a single chunk would be
-/// silently discarded.
-private nonisolated(unsafe) var stdinBuffer = Data()
+/// Persistent framing state. stdin can deliver several lines per read, so
+/// leftovers must survive between calls.
+private nonisolated(unsafe) var lineReader = AssuanLineReader()
 
-/// Reads one CRLF/LF-terminated line from stdin. Returns nil on EOF
-/// once the buffer is fully drained.
-private func readAssuanLine() -> String? {
+/// Reads one line from stdin. Returns nil on EOF once drained.
+private func readAssuanLine() -> AssuanLineReader.Line? {
     while true {
-        if let nl = stdinBuffer.firstIndex(of: 0x0A) {
-            let line = stdinBuffer.subdata(in: stdinBuffer.startIndex ..< nl)
-            stdinBuffer.removeSubrange(stdinBuffer.startIndex ... nl)
-            return String(data: line, encoding: .utf8)?
-                .trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
+        if let line = lineReader.next() {
+            return line
         }
         let chunk = stdinHandle.availableData
         if chunk.isEmpty {
-            // EOF. Surface any trailing line without a newline, then nil.
-            if stdinBuffer.isEmpty {
-                return nil
-            }
-            let trailing = String(data: stdinBuffer, encoding: .utf8)
-            stdinBuffer.removeAll()
-            return trailing
+            return lineReader.finish()
         }
-        stdinBuffer.append(chunk)
+        lineReader.append(chunk)
     }
 }
 
@@ -185,7 +181,12 @@ private func runAssuanLoop() {
 
     sendOK("Pleased to meet you, please come in")
 
-    while let raw = readAssuanLine() {
+    while let item = readAssuanLine() {
+        guard case let .text(raw) = item else {
+            // GPG_ERR_ASS_SYNTAX
+            sendErr(83_886_356, "Line too long")
+            continue
+        }
         let line = raw.trimmingCharacters(in: .whitespaces)
         if line.isEmpty || line.hasPrefix("#") {
             continue
@@ -202,9 +203,7 @@ private func runAssuanLoop() {
             return
 
         case "RESET", "STOP":
-            state.error = nil
-            state.repeatPrompt = nil
-            state.repeatError = nil
+            state = PinentryState()
             sendOK()
 
         case "OPTION":
@@ -229,15 +228,19 @@ private func runAssuanLoop() {
             var pin: String?
             DispatchQueue.main.sync { pin = Prompt.passphrase(state: snapshot) }
             if let pin {
-                // Build the D line as bytes and zero after writing so the
-                // encoded passphrase doesn't linger in a second String on
-                // the heap. The source String from NSSecureTextField is
-                // still immutable/interred, but this limits the spread.
-                var bytes: [UInt8] = Array("D ".utf8)
-                bytes.append(contentsOf: Assuan.encodeToBytes(pin))
-                bytes.append(0x0A) // \n
-                let wrote = writeRaw(Data(bytes))
-                bytes.resetBytes(in: 0 ..< bytes.count)
+                // Tell gpg-agent the confirmation field was filled so it does
+                // not ask again. Passphrase lines are zeroed after writing;
+                // best effort only, since the String from NSSecureTextField
+                // and AppKit's own copies stay out of our reach.
+                if snapshot.repeatPrompt != nil {
+                    send("S PIN_REPEATED")
+                }
+                var lines = Assuan.dataLines(for: pin)
+                var wrote = true
+                for i in lines.indices {
+                    wrote = wrote && writeRaw(lines[i])
+                    lines[i].withUnsafeMutableBytes { _ = memset_s($0.baseAddress, $0.count, 0, $0.count) }
+                }
                 guard wrote else { exit(EXIT_FAILURE) }
                 sendOK()
             } else {

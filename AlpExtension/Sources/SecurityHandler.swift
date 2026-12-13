@@ -48,12 +48,20 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
             sema.signal()
         }
         // Bound the wait so a stuck gpg/gpg-agent cannot freeze Mail's XPC
-        // thread indefinitely. Must exceed GPGXPCClient.callTimeout (60s) so
-        // legitimate slow XPC replies (pinentry, slow keyserver) aren't cut
-        // short by this outer guard.
-        if sema.wait(timeout: .now() + 75) == .timedOut {
-            log.error("decodedMessage timed out after 75s")
-            return MEDecodedMessage(data: data, securityInformation: .notSecured, context: nil)
+        // thread indefinitely. Must exceed the inner interactive timeout
+        // (pinentry can legitimately take that long) so the inner call times
+        // out first.
+        if sema.wait(timeout: .now() + HelperConnection.interactiveCallTimeout + 15) == .timedOut {
+            log.error("decodedMessage timed out")
+            // Never hand back the ciphertext as an unsecured message.
+            return MEDecodedMessage(
+                data: nil,
+                securityInformation: MEMessageSecurityInformation(
+                    signers: [], isEncrypted: false, signingError: nil,
+                    encryptionError: Self.mailKitError(code: 1, description: "Decryption timed out"),
+                ),
+                context: nil,
+            )
         }
         return decoded
     }
@@ -71,6 +79,7 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
         // Encrypt/sign intent comes from Mail's native security UI — the single
         // source of truth — not from any Alp-side toggle.
         let shouldEncrypt = composeContext.shouldEncrypt
+        let contextID = composeContext.contextID
         // MailKit's completion handlers aren't annotated @Sendable but are
         // designed to be invoked from arbitrary XPC callback queues. Use
         // nonisolated(unsafe) so the detached Task can capture the handler
@@ -78,6 +87,11 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
         nonisolated(unsafe) let handler = completionHandler
 
         Task.detached {
+            // Signing needs a signer; report it honestly so Mail doesn't offer
+            // a signature the encode step would have to refuse.
+            let canSign = await MainActor.run {
+                ComposeSessionStore.shared.state(forContextID: contextID).signerFingerprint != nil
+            }
             // A missing-key error is only meaningful when the user actually
             // intends to encrypt (§5.3).
 
@@ -101,7 +115,7 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
             // text rather than the cryptic "Missing public keys for: <everyone>".
             if helperDown {
                 handler(MEOutgoingMessageEncodingStatus(
-                    canSign: true,
+                    canSign: canSign,
                     canEncrypt: false,
                     securityError: shouldEncrypt ? GPGError.xpcUnavailable.asNSError : nil,
                     addressesFailingEncryption: [],
@@ -116,7 +130,7 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
                         userInfo: [NSLocalizedDescriptionKey:
                             "Missing public keys for: \(missingEmails.joined(separator: ", "))"]) : nil
             handler(MEOutgoingMessageEncodingStatus(
-                canSign: true,
+                canSign: canSign,
                 canEncrypt: missingEmails.isEmpty,
                 securityError: encryptionError,
                 addressesFailingEncryption: missingAddresses,
@@ -236,6 +250,22 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
             }
         } catch {
             log.error("Decrypt failed")
+            switch pgp {
+            case .inlineSigned, .mimeSignature:
+                // Signed-only: the body is plaintext and stays readable; only
+                // the verification failed.
+                return MEDecodedMessage(
+                    data: data,
+                    securityInformation: MEMessageSecurityInformation(
+                        signers: [], isEncrypted: false,
+                        signingError: mailKitError(for: error, isEncoding: false),
+                        encryptionError: nil,
+                    ),
+                    context: nil,
+                )
+            case .mime, .inline:
+                break
+            }
             // Per MEDecodedMessage.h: when decryption fails rawData "should be
             // left nil and an error message will be displayed to the user".
             // Returning the original bytes instead makes Mail render raw
@@ -254,7 +284,7 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
 
     // MARK: – Encode implementation
 
-    private nonisolated static func buildOutgoing(
+    nonisolated static func buildOutgoing(
         rawData: Data?,
         recipientEmails: [String],
         shouldSign: Bool,
@@ -288,6 +318,10 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
         // multipart messages with attachments fall back to PGP/MIME
         // silently rather than refuse to send.
         let inlineCandidate = useInlinePGP ? OutgoingMIMEParser.split(payload) : nil
+
+        // A requested signature must never be silently dropped while the result
+        // is labelled signed.
+        if shouldSign, signerFingerprint == nil { throw GPGError.noSigningKey }
 
         if shouldEncrypt {
             var fingerprints: [String] = []
@@ -459,11 +493,5 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
             code: code,
             userInfo: [NSLocalizedDescriptionKey: description],
         )
-    }
-}
-
-private extension MEMessageSecurityInformation {
-    static var notSecured: MEMessageSecurityInformation {
-        MEMessageSecurityInformation(signers: [], isEncrypted: false, signingError: nil, encryptionError: nil)
     }
 }

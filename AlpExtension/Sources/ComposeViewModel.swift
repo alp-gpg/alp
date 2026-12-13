@@ -18,19 +18,25 @@ final class ComposeViewModel {
     }
 
     private let session: MEComposeSession
-    private static let sharedDefaults = UserDefaults(suiteName: BuildConfig.appGroup)
+    static let sharedDefaults = UserDefaults(suiteName: BuildConfig.appGroup)
 
     init(session: MEComposeSession) {
         self.session = session
     }
 
+    /// Bumped per refresh() so a slow, older run can't overwrite a newer one.
+    private var refreshGeneration = 0
+
     func refresh() async {
-        // Load secret keys for the signer picker
-        if let keys = try? await GPGXPCClient.shared.listSecretKeys() {
-            availableSecretKeys = keys
-            if selectedSignerFingerprint == nil {
-                selectedSignerFingerprint = preferredSigner(for: senderEmail, available: keys)
-            }
+        refreshGeneration += 1
+        let generation = refreshGeneration
+        // Load secret keys for the signer picker. On failure keep what we have
+        // and fall back to the saved/global choice unchecked (available == nil).
+        let keys = try? await GPGXPCClient.shared.listSecretKeys()
+        guard generation == refreshGeneration else { return }
+        if let keys { availableSecretKeys = keys }
+        if selectedSignerFingerprint == nil {
+            selectedSignerFingerprint = Self.preferredSigner(for: senderEmail, available: keys)
         }
 
         // Check recipient keys
@@ -38,12 +44,12 @@ final class ComposeViewModel {
         let allAddresses = message.toAddresses + message.ccAddresses + message.bccAddresses
         var missing: [String] = []
         for addr in allAddresses {
-            if let (found, _) = try? await GPGXPCClient.shared
-                .publicKeyExists(email: addr.addressString ?? addr.rawString), !found
-            {
-                missing.append(addr.addressString ?? addr.rawString)
-            }
+            // A failed lookup counts as missing — it must not hide the warning.
+            let email = addr.addressString ?? addr.rawString
+            let found = await (try? GPGXPCClient.shared.publicKeyExists(email: email))?.0 ?? false
+            if !found { missing.append(email) }
         }
+        guard generation == refreshGeneration else { return }
         missingKeyEmails = missing
 
         syncStateToStore()
@@ -65,40 +71,36 @@ final class ComposeViewModel {
     ///   2. A secret key whose UID email matches `email` exactly.
     ///   3. The global "Default Signing Key" picked in Settings.
     ///   4. The first available secret key.
-    private func preferredSigner(for email: String?, available: [GPGKeyInfo]) -> String? {
-        if let email, let saved = Self.savedSigner(for: email),
-           available.contains(where: { $0.fingerprint == saved })
-        {
+    /// Expired keys and keys without signing capability are never chosen.
+    /// `available == nil` means the key list could not be loaded: return the
+    /// saved or global choice without validating it.
+    static func preferredSigner(
+        for email: String?, available: [GPGKeyInfo]?, defaults: UserDefaults? = sharedDefaults,
+    ) -> String? {
+        let saved = email.flatMap { defaults?.string(forKey: defaultsKey(forSender: $0)) }
+        let global = defaults?.string(forKey: "defaultSignerFingerprint")
+        guard let available else { return saved ?? global }
+        let usable = available.filter { !$0.isExpired && $0.capabilities.lowercased().contains("s") }
+        if let saved, usable.contains(where: { $0.fingerprint == saved }) {
             return saved
         }
-        if let email,
-           let match = available.first(where: { $0.emails.contains(email) })
-        {
+        if let email, let match = usable.first(where: { $0.emails.contains(email) }) {
             return match.fingerprint
         }
-        if let global = Self.sharedDefaults?.string(forKey: "defaultSignerFingerprint"),
-           available.contains(where: { $0.fingerprint == global })
-        {
+        if let global, usable.contains(where: { $0.fingerprint == global }) {
             return global
         }
-        return available.first?.fingerprint
+        return usable.first?.fingerprint
     }
 
-    private static func defaultsKey(forSender email: String) -> String {
+    static func defaultsKey(forSender email: String) -> String {
         "signerForFrom.\(email.lowercased())"
     }
 
-    private static func savedSigner(for email: String) -> String? {
-        sharedDefaults?.string(forKey: defaultsKey(forSender: email))
-    }
-
-    fileprivate static func saveSigner(_ fingerprint: String?, for email: String) {
-        let key = defaultsKey(forSender: email)
-        if let fingerprint {
-            sharedDefaults?.set(fingerprint, forKey: key)
-        } else {
-            sharedDefaults?.removeObject(forKey: key)
-        }
+    /// Never called with nil: a nil selection comes from a failed or empty key
+    /// load, and persisting it would wipe the user's saved per-account choice.
+    fileprivate static func saveSigner(_ fingerprint: String, for email: String) {
+        sharedDefaults?.set(fingerprint, forKey: defaultsKey(forSender: email))
     }
 
     /// Push current toggle state to the session store without re-running the
@@ -111,7 +113,7 @@ final class ComposeViewModel {
         )
         // Persist per-account signer so the next compose window from the
         // same address picks the same key without the user re-selecting.
-        if let senderEmail {
+        if let senderEmail, let selectedSignerFingerprint {
             Self.saveSigner(selectedSignerFingerprint, for: senderEmail)
         }
     }

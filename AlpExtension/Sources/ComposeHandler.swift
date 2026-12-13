@@ -46,7 +46,11 @@ final class ComposeHandler: NSObject, MEComposeSessionHandler {
         let sessionID = session.sessionID
         let contextID = session.composeContext.contextID
         lock.withLock { _ = controllers.removeValue(forKey: sessionID) }
+        // Mail may call encode() after the session ended (send path), and a
+        // missing entry silently falls back to the default signer — so keep
+        // the state around for a grace period before dropping it.
         Task { @MainActor in
+            try? await Task.sleep(for: .seconds(300))
             ComposeSessionStore.shared.unregister(contextID: contextID, sessionID: sessionID)
         }
     }

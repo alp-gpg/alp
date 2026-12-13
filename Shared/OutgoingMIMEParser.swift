@@ -154,13 +154,27 @@ enum OutgoingMIMEParser {
         out.append(Data("\(eol)MIME-Version: 1.0\(eol)".utf8))
         if firstLine.hasPrefix("content-") {
             out.append(entity)
-        } else if firstLine.firstMatch(of: #/^[!-9;-~]+:/#) != nil {
-            return entity // full message with its own envelope — use as-is
+        } else if let inner = fullMessageEntity(entity) {
+            // Legacy encrypters encrypt the whole message. Its own From/To/
+            // Subject/Reply-To are attacker-controlled and must not replace
+            // the outer envelope — take only the Content-* headers and body.
+            out.append(inner)
         } else {
             out.append(Data("Content-Type: text/plain; charset=utf-8\(eol)\(eol)".utf8))
             out.append(entity)
         }
         return out
+    }
+
+    /// For decrypted bytes that are a whole RFC 822 message (a real header block
+    /// containing a Content-Type), its Content-* headers + body; nil for bare
+    /// text that merely starts with something like `Note:` or `https://…`.
+    private static func fullMessageEntity(_ entity: Data) -> Data? {
+        guard let (headerEnd, _) = findHeaderBoundary(in: entity),
+              let lines = headerLines(entity.prefix(headerEnd)),
+              lines.contains(where: { $0.hasPrefix("content-type:") }),
+              let inner = splitEnvelope(entity) else { return nil }
+        return inner.contentEntity
     }
 
     /// True when the body's Content-Transfer-Encoding is one we can wrap inline
@@ -225,21 +239,31 @@ enum OutgoingMIMEParser {
         guard let text = String(data: headers, encoding: .utf8)
             ?? String(data: headers, encoding: .isoLatin1)
         else { return nil }
-        return text.components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+        var lines: [String] = []
+        for line in text.split(whereSeparator: \.isNewline).map(String.init) {
+            // RFC 5322 folding: a leading-whitespace line continues the previous header.
+            if line.first == " " || line.first == "\t", !lines.isEmpty {
+                lines[lines.count - 1] += " " + line.trimmingCharacters(in: .whitespaces).lowercased()
+            } else {
+                lines.append(line.trimmingCharacters(in: .whitespaces).lowercased())
+            }
+        }
+        return lines
     }
 
-    /// Returns (endOfHeaders, startOfBody) byte indices, or nil when no
-    /// CRLFCRLF / LFLF separator is found.
+    /// Returns (endOfHeaders, startOfBody) byte indices of the EARLIEST blank
+    /// line (CRLF or LF terminated), or nil when there is none. Preferring one
+    /// terminator style over an earlier one would let body text land in the
+    /// header block.
     static func findHeaderBoundary(in data: Data) -> (Int, Int)? {
         let bytes = [UInt8](data)
-        let crlfCRLF: [UInt8] = [0x0D, 0x0A, 0x0D, 0x0A]
-        let lfLF: [UInt8] = [0x0A, 0x0A]
-        if let range = bytes.firstRange(of: crlfCRLF) {
-            return (range.lowerBound, range.upperBound)
-        }
-        if let range = bytes.firstRange(of: lfLF) {
-            return (range.lowerBound, range.upperBound)
+        var i = 0
+        while i < bytes.count {
+            guard bytes[i] == 0x0A else { i += 1; continue }
+            let headerEnd = i > 0 && bytes[i - 1] == 0x0D ? i - 1 : i
+            if i + 1 < bytes.count, bytes[i + 1] == 0x0A { return (headerEnd, i + 2) }
+            if i + 2 < bytes.count, bytes[i + 1] == 0x0D, bytes[i + 2] == 0x0A { return (headerEnd, i + 3) }
+            i += 1
         }
         return nil
     }
@@ -271,29 +295,38 @@ enum OutgoingMIMEParser {
         var keptLines: [String] = []
         keptLines.reserveCapacity(lines.count)
         var skippingFolded = false
+        var originalContentType = ""
+        var isContentType = false
         for line in lines {
             // RFC 5322 folded continuation lines start with whitespace; they
             // belong to the previous header. Drop them when we drop the header.
             if line.first == " " || line.first == "\t" {
                 if skippingFolded {
+                    if isContentType { originalContentType += " " + line }
                     continue
                 }
                 keptLines.append(line)
                 continue
             }
             skippingFolded = false
+            isContentType = false
 
             let lower = line.lowercased()
             if lower.hasPrefix("content-type:")
                 || lower.hasPrefix("content-transfer-encoding:")
             {
                 skippingFolded = true
+                isContentType = lower.hasPrefix("content-type:")
+                if isContentType { originalContentType = line }
                 continue
             }
             keptLines.append(line)
         }
 
-        keptLines.append("Content-Type: text/plain; charset=utf-8")
+        // The body bytes are kept as-is, so keep the original charset label too.
+        let charset = originalContentType.firstMatch(of: #/(?i)charset\s*=\s*"?([^";\s]+)/#)
+            .map { String($0.1) } ?? "utf-8"
+        keptLines.append("Content-Type: text/plain; charset=\(charset)")
         keptLines.append("Content-Transfer-Encoding: 7bit")
         return Data(keptLines.joined(separator: eol).utf8)
     }

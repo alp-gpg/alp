@@ -57,6 +57,25 @@ struct OutgoingMIMEParserSplitTests {
     }
 
     @Test
+    func `earliest blank line wins - LF headers with CRLF blank line in the body`() throws {
+        // Audit #7: the first CRLFCRLF anywhere used to beat an earlier LFLF,
+        // putting plaintext body lines into the unencrypted outer headers.
+        let raw = Data("To: a@b.co\nSubject: s\nContent-Type: text/plain\n\nSECRET LINE ONE\r\n\r\nSECRET TWO\n".utf8)
+        let env = try #require(OutgoingMIMEParser.splitEnvelope(raw))
+        let outer = (String(data: env.outerHeaders, encoding: .utf8) ?? "")
+        #expect(!outer.contains("SECRET"))
+        #expect(outer == "To: a@b.co\nSubject: s")
+        let parsed = try #require(OutgoingMIMEParser.split(raw))
+        #expect((String(data: parsed.body, encoding: .utf8) ?? "").hasPrefix("SECRET LINE ONE"))
+    }
+
+    @Test
+    func `folded multipart Content-Type is still multipart`() {
+        let raw = Data("Subject: x\r\nContent-Type:\r\n multipart/mixed;\r\n boundary=\"X\"\r\n\r\n--X\r\n".utf8)
+        #expect(OutgoingMIMEParser.split(raw) == nil)
+    }
+
+    @Test
     func `returns nil when no header separator is present`() {
         #expect(OutgoingMIMEParser.split(Data("Subject: x\r\nNo body here".utf8)) == nil)
     }
@@ -170,10 +189,26 @@ struct OutgoingMIMEParserMergeTests {
     }
 
     @Test
-    func `passes through an entity that is already a full message`() {
-        let full = Data("From: legacy@e.co\r\nTo: c@d.co\r\nSubject: old\r\n\r\nbody\r\n".utf8)
-        let out = OutgoingMIMEParser.mergingEnvelope(of: original, withEntity: full)
-        #expect(out == full)
+    func `a full inner message contributes only Content headers, never its envelope`() {
+        let full = Data(
+            ("From: evil@e.co\r\nTo: x@d.co\r\nSubject: forged\r\nReply-To: evil@e.co\r\n" +
+                "Content-Type: text/plain; charset=utf-8\r\n\r\nbody\r\n").utf8,
+        )
+        let out = text(OutgoingMIMEParser.mergingEnvelope(of: original, withEntity: full))
+        #expect(out.contains("From: a@b.co"))
+        #expect(out.contains("Subject: hi"))
+        #expect(!out.contains("evil@e.co"))
+        #expect(!out.contains("forged"))
+        #expect(out.contains("Content-Type: text/plain; charset=utf-8\r\n\r\nbody"))
+    }
+
+    @Test
+    func `bare text that looks like a header line is wrapped, not treated as a message`() {
+        for bare in ["Note: remember the milk\r\n\r\nmore\r\n", "https://example.com/x\r\nsecond line\r\n"] {
+            let out = text(OutgoingMIMEParser.mergingEnvelope(of: original, withEntity: Data(bare.utf8)))
+            #expect(out.contains("To: c@d.co"))
+            #expect(out.contains("Content-Type: text/plain; charset=utf-8\r\n\r\n\(bare)"))
+        }
     }
 
     @Test
@@ -248,8 +283,21 @@ struct OutgoingMIMEParserRewriteTests {
         #expect(text.contains("From: a@b.co"))
         #expect(!text.lowercased().contains("text/html"))
         #expect(!text.lowercased().contains("quoted-printable"))
-        #expect(text.contains("Content-Type: text/plain; charset=utf-8"))
+        // Body bytes are kept, so the original charset label is kept too.
+        #expect(text.contains("Content-Type: text/plain; charset=us-ascii"))
         #expect(text.contains("Content-Transfer-Encoding: 7bit"))
+    }
+
+    @Test
+    func `keeps a differing charset from a folded Content-Type, defaults to utf-8`() {
+        let folded = Data("Subject: Hi\r\nContent-Type: text/plain;\r\n charset=\"ISO-8859-1\"".utf8)
+        let out =
+            (String(data: OutgoingMIMEParser.rewriteContentTypeHeaders(in: folded, eol: "\r\n"), encoding: .utf8) ?? "")
+        #expect(out.contains("Content-Type: text/plain; charset=ISO-8859-1"))
+        let bare = Data("Subject: Hi".utf8)
+        let out2 =
+            (String(data: OutgoingMIMEParser.rewriteContentTypeHeaders(in: bare, eol: "\n"), encoding: .utf8) ?? "")
+        #expect(out2.contains("charset=utf-8"))
     }
 
     @Test

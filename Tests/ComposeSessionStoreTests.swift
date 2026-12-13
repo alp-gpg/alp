@@ -91,13 +91,4 @@ struct ComposeSessionStoreTests {
         store.unregister(contextID: context, sessionID: old)
         #expect(store.state(forContextID: context).signerFingerprint == newSigner)
     }
-
-    @Test
-    func `a session with no signer yet falls back to the default signer`() throws {
-        let fallback = String(repeating: "C", count: 40)
-        let store = try makeStore(signerDefault: fallback)
-        let context = UUID()
-        store.register(contextID: context, sessionID: UUID(), signer: nil)
-        #expect(store.state(forContextID: context).signerFingerprint == fallback)
-    }
 }

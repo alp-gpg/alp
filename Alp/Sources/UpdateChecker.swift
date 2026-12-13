@@ -129,6 +129,8 @@ final class UpdateChecker {
     /// without networking: verify the signature, decode, reject downgrades and
     /// replays (only a strictly-newer version is offered), and reject releases
     /// that need a newer macOS than the user runs.
+    static let expiredManifestMessage = "Update information is out of date. Check the Alp website for new releases."
+
     func evaluate(manifest: Data, signatureBase64: String, now: Date = Date()) -> CheckResult {
         guard Self.verify(manifest: manifest, signatureBase64: signatureBase64, publicKeyBase64: publicKeyBase64) else {
             return .failed("Update signature could not be verified.")
@@ -143,9 +145,7 @@ final class UpdateChecker {
             guard let deadline = ISO8601DateFormatter().date(from: expires) else {
                 return .failed("Update manifest was malformed.")
             }
-            guard now < deadline else {
-                return .failed("Update information is out of date. Check the Alp website for new releases.")
-            }
+            guard now < deadline else { return .failed(Self.expiredManifestMessage) }
         }
         guard Self.isVersion(release.version, newerThan: currentVersion) else {
             return .upToDate
@@ -199,6 +199,8 @@ final class UpdateChecker {
             let result = evaluate(manifest: manifest, signatureBase64: signature)
             if case let .updateAvailable(release) = result, skippedVersion == release.version {
                 latestResult = .upToDate // user chose to skip this version
+            } else if !manual, result == .failed(Self.expiredManifestMessage) {
+                latestResult = nil // a stale feed is the maintainer's problem; say so only when asked
             } else {
                 latestResult = result
             }

@@ -94,8 +94,13 @@ extension GPGHelper {
     /// gpg output as text. Lenient: one non-UTF-8 byte (a legacy Latin-1 UID)
     /// must not blank out the whole status stream or key listing — the ASCII
     /// status keywords and colon structure survive either decoding.
+    /// Per line, so one Latin-1 UID can't turn every UTF-8 name elsewhere in
+    /// the listing into mojibake.
     static func gpgText(_ data: Data) -> String {
-        String(bytes: data, encoding: .utf8) ?? String(bytes: data, encoding: .isoLatin1) ?? ""
+        if let text = String(bytes: data, encoding: .utf8) { return text }
+        return data.split(separator: 0x0A, omittingEmptySubsequences: false).map { line in
+            String(bytes: line, encoding: .utf8) ?? String(bytes: line, encoding: .isoLatin1) ?? ""
+        }.joined(separator: "\n")
     }
 
     static func decodeColonField(_ field: String) -> String {

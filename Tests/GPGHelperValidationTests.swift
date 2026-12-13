@@ -384,6 +384,13 @@ struct GPGHelperEditKeyValidationTests {
     }
 
     @Test
+    func `gpgText decodes a Latin-1 line without garbling UTF-8 neighbours`() {
+        var data = Data("uid:::Jürgen <j@x>\n".utf8)
+        data.append(contentsOf: [0x75, 0x69, 0x64, 0x3A, 0x47, 0x72, 0xFC, 0x6E, 0x0A]) // "uid:Grün\n" in Latin-1
+        #expect(GPGHelper.gpgText(data) == "uid:::Jürgen <j@x>\nuid:Grün\n")
+    }
+
+    @Test
     func `editKeyUIDIndex counts photo IDs like gpg does`() {
         let fpr = "ABCDEF0123456789ABCDEF0123456789ABCDEF01"
         let listing = """

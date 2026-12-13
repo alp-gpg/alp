@@ -97,7 +97,7 @@ struct GPGKeyInfo: Codable, Identifiable, Hashable {
 
     /// Lowercased addresses extracted from each UID's angle-bracketed
     /// `<email@host>` segment. UIDs without a bracketed address, and dead
-    /// (revoked/expired/invalid/not-valid) UIDs, are skipped (an expired or revoked *key* is `isUsable`'s concern).
+    /// (revoked/invalid/not-valid) UIDs, are skipped (an expired or revoked *key* is `isUsable`'s concern).
     var emails: [String] {
         userIDs.indices.compactMap { index in
             Self.isLiveUID(validity: validity(ofUID: index)) ? Self.email(in: userIDs[index]) : nil
@@ -116,9 +116,11 @@ struct GPGKeyInfo: Codable, Identifiable, Hashable {
         userIDValidity.indices.contains(index) ? userIDValidity[index] : "-"
     }
 
-    /// Revoked, expired, invalid and not-valid UIDs never name a recipient.
+    /// Revoked, invalid and not-valid UIDs never name a recipient. Not `e`:
+    /// gpg marks every UID of an expired key `e`, and key expiry is
+    /// `isUsable`'s concern (search and refresh still need those addresses).
     private static func isLiveUID(validity: String) -> Bool {
-        !["r", "e", "i", "n"].contains(validity)
+        !["r", "i", "n"].contains(validity)
     }
 
     private static func email(in uid: String) -> String? {

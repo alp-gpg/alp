@@ -143,7 +143,7 @@ extension GPGHelper {
     /// ownertrust (gpg's default state).
     private func _exportOwnertrust(for fingerprint: String) async throws -> String {
         let out = try await runGPG(["--export-ownertrust"])
-        let text = String(data: out, encoding: .utf8) ?? ""
+        let text = GPGHelper.gpgText(out)
         return text.components(separatedBy: "\n")
             .filter { $0.uppercased().hasPrefix(fingerprint.uppercased() + ":") }
             .joined(separator: "\n")
@@ -165,7 +165,7 @@ extension GPGHelper {
             ["--yes", "--decrypt", "--status-fd", "2", "--max-output", String(Self.maxDecryptOutput),
              "--output", "-", "--", bundlePath],
         )
-        let decryptText = String(data: decryptStatus, encoding: .utf8) ?? ""
+        let decryptText = GPGHelper.gpgText(decryptStatus)
         guard decryptExit == 0 else {
             throw GPGError.processError(exitCode: decryptExit, stderr: decryptText)
         }
@@ -178,7 +178,7 @@ extension GPGHelper {
             ["--batch", "--yes", "--status-fd", "2", "--import"],
             input: plaintext,
         )
-        let importStatus = String(data: importStderr, encoding: .utf8) ?? ""
+        let importStatus = GPGHelper.gpgText(importStderr)
         guard importExit == 0 else {
             throw GPGError.processError(exitCode: importExit, stderr: importStatus)
         }

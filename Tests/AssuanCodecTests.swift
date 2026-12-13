@@ -228,6 +228,8 @@ struct AssuanHardeningTests {
         #expect(sanitizeDisplayText("a\u{1B}[2Jb\u{202E}c\0d", maxLength: 100) == "a[2Jbcd")
         #expect(sanitizeDisplayText("one\ntwo", maxLength: 100) == "onetwo")
         #expect(sanitizeDisplayText("one\ntwo", maxLength: 100, allowNewlines: true) == "one\ntwo")
+        #expect(sanitizeDisplayText("\u{1F469}\u{200D}\u{1F4BB} \u{0645}\u{200C}\u{06CC}", maxLength: 100) ==
+            "\u{1F469}\u{200D}\u{1F4BB} \u{0645}\u{200C}\u{06CC}")
         let capped = sanitizeDisplayText(String(repeating: "x", count: 500), maxLength: 50)
         #expect(capped.count == 50 && capped.hasSuffix("…"))
     }

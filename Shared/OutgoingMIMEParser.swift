@@ -66,7 +66,9 @@ enum OutgoingMIMEParser {
             ?? String(data: headerData, encoding: .isoLatin1)
         else { return nil }
 
-        let separator = text.contains("\r\n") ? "\r\n" : "\n"
+        // From the bytes, not the header text: a one-line header block has no
+        // internal line break to look at.
+        let separator = detectEOL(in: data)
         var outer: [String] = []
         var content: [String] = []
         // Which bucket the current header (and its folded continuations) lands
@@ -143,21 +145,16 @@ enum OutgoingMIMEParser {
     ///   * bare text (inline PGP plaintext) → wrapped as text/plain
     static func mergingEnvelope(of original: Data, withEntity entity: Data) -> Data {
         guard let envelope = splitEnvelope(original) else { return entity }
-        let firstLine = String(data: entity.prefix(998), encoding: .utf8)?
-            .components(separatedBy: .newlines).first?.lowercased() ?? ""
-
         // Splice with the original message's own EOL — splitEnvelope re-emits
         // outerHeaders with it, so hardcoded CRLF here would produce a
         // mixed-EOL header block for bare-LF messages (see detectEOL).
         let eol = detectEOL(in: original)
         var out = envelope.outerHeaders
         out.append(Data("\(eol)MIME-Version: 1.0\(eol)".utf8))
-        if firstLine.hasPrefix("content-") {
-            out.append(entity)
-        } else if let inner = fullMessageEntity(entity) {
-            // Legacy encrypters encrypt the whole message. Its own From/To/
-            // Subject/Reply-To are attacker-controlled and must not replace
-            // the outer envelope — take only the Content-* headers and body.
+        if let inner = fullMessageEntity(entity) {
+            // A MIME entity, or a whole message from a legacy encrypter. Any
+            // From/To/Subject/Reply-To inside it are attacker-controlled and
+            // must not reach the envelope — take only Content-* headers + body.
             out.append(inner)
         } else {
             out.append(Data("Content-Type: text/plain; charset=utf-8\(eol)\(eol)".utf8))
@@ -170,8 +167,11 @@ enum OutgoingMIMEParser {
     /// containing a Content-Type), its Content-* headers + body; nil for bare
     /// text that merely starts with something like `Note:` or `https://…`.
     private static func fullMessageEntity(_ entity: Data) -> Data? {
+        // Every line before the blank line must be a header: prose that merely
+        // quotes a `Content-Type:` line is body text, not an envelope.
         guard let (headerEnd, _) = findHeaderBoundary(in: entity),
               let lines = headerLines(entity.prefix(headerEnd)),
+              lines.allSatisfy({ $0.firstMatch(of: #/^[!-9;-~]+:/#) != nil }),
               lines.contains(where: { $0.hasPrefix("content-type:") }),
               let inner = splitEnvelope(entity) else { return nil }
         return inner.contentEntity

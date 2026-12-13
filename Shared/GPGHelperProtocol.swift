@@ -316,13 +316,12 @@ import Foundation
 
     /// Revoke an existing UID by its 1-based index
     /// (`gpg --edit-key FP uid <n> revuid save`). Used to retire a stale
-    /// email without nuking the whole key. `expectedUserID` is the UID text
-    /// the caller saw at that index; the helper re-lists the key and refuses
-    /// if the index now holds something else.
+    /// email without nuking the whole key. The UID is named by its text; the
+    /// helper resolves gpg's index from the live key (photo IDs included) and
+    /// refuses if the UID is missing or not unique.
     /// reply: (error?) — error is nil on success.
     func revokeUserID(
         fingerprint: String,
-        uidIndex: Int,
         expectedUserID: String,
         reply: @escaping @Sendable (NSError?) -> Void,
     )

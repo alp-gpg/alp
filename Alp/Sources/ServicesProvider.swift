@@ -79,7 +79,7 @@ final class ServicesProvider: NSObject {
         // A clearsigned block is the only thing gpg may be asked to vouch for:
         // any text outside the armor would otherwise be shown as "verified".
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard Self.isSingleClearsignBlock(trimmed) else {
+        guard PGPMessageParser.isSingleClearsignBlock(trimmed) else {
             error.pointee = ("Alp Verify: the selection must be exactly one clearsigned block "
                 + "(-----BEGIN PGP SIGNED MESSAGE----- to -----END PGP SIGNATURE-----), "
                 + "with no other text.") as NSString
@@ -106,15 +106,6 @@ final class ServicesProvider: NSObject {
             log.error("Service Verify failed: \(String(describing: type(of: err)), privacy: .public)")
             error.pointee = "Alp Verify failed: \(err.localizedDescription)" as NSString
         }
-    }
-
-    /// True when `text` is exactly one clearsign block and nothing else.
-    nonisolated static func isSingleClearsignBlock(_ text: String) -> Bool {
-        let begin = "-----BEGIN PGP SIGNED MESSAGE-----"
-        let end = "-----END PGP SIGNATURE-----"
-        return text.hasPrefix(begin) && text.hasSuffix(end)
-            && text.components(separatedBy: begin).count == 2
-            && text.components(separatedBy: end).count == 2
     }
 
     // MARK: – File Services

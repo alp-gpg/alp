@@ -75,7 +75,10 @@ enum WKDClient {
                 last = error
             }
         }
-        if case let .httpError(code) = last, (400 ... 499).contains(code) {
+        // 3xx here is a redirect the session refused to follow (cross-host, e.g.
+        // apex → www): for WKD that means "no key published here", like a 4xx,
+        // and the Find Key chain should move on to the next source.
+        if case let .httpError(code) = last, (300 ... 499).contains(code) {
             throw Error.notFound
         }
         throw last

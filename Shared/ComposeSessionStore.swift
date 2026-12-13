@@ -51,7 +51,11 @@ final class ComposeSessionStore {
 
     func unregister(contextID: UUID, sessionID: UUID) {
         sessions.removeValue(forKey: sessionID)
-        contextToSession.removeValue(forKey: contextID)
+        // The (delayed) unregister of an ended session must not drop a newer
+        // session that has since registered under the same context.
+        if contextToSession[contextID] == sessionID {
+            contextToSession.removeValue(forKey: contextID)
+        }
     }
 
     /// Look up the signer + inline preference by context ID. On an in-memory

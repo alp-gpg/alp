@@ -140,7 +140,8 @@ struct UpdateCheckerTests {
         #expect(!UpdateChecker.isAllowedDownloadURL("not-a-url"))
         #expect(!UpdateChecker.isAllowedDownloadURL(""))
         // Dot segments / encoded separators that a browser resolves elsewhere.
-        #expect(!UpdateChecker.isAllowedDownloadURL("https://github.com/alp-gpg/alp/../../evil/x"))
+        #expect(!UpdateChecker.isAllowedDownloadURL("https://github.com/alp-gpg/alp/releases/../../evil/x"))
+        #expect(!UpdateChecker.isAllowedDownloadURL("https://github.com/alp-gpg/alp/issues/1"))
         #expect(!UpdateChecker.isAllowedDownloadURL("https://github.com/alp-gpg/alp/%2e%2e/%2e%2e/evil"))
         #expect(!UpdateChecker.isAllowedDownloadURL("https://alp-gpg.github.io/alp/..%2Fevil"))
     }

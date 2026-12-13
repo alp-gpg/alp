@@ -552,18 +552,22 @@ struct FileOpSafetyTests {
     }
 
     @Test
-    func `a failed decryptFile leaves no partial output behind`() async throws {
+    func `a failed decryptFile leaves no partial output and keeps an existing file`() async throws {
         let dir = try scratchDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let input = dir.appendingPathComponent("garbage.gpg")
         try Data("this is not an OpenPGP message".utf8).write(to: input)
-        let output = dir.appendingPathComponent("plain.out")
-        try Data("stale partial".utf8).write(to: output)
+        // The user picked an existing file to overwrite; a failed decrypt
+        // must not destroy it.
+        let output = dir.appendingPathComponent("report.pdf")
+        try Data("the user's original".utf8).write(to: output)
 
         await #expect(throws: GPGError.self) {
             _ = try await GPGHelper()._decryptFile(inputPath: input.path, outputPath: output.path)
         }
-        #expect(!FileManager.default.fileExists(atPath: output.path))
+        #expect(try Data(contentsOf: output) == Data("the user's original".utf8))
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+        #expect(leftovers.sorted() == ["garbage.gpg", "report.pdf"])
     }
 
     @Test(.enabled(if: hermeticKeyring, "requires the scratch keyring — run scripts/test.sh"))

@@ -568,6 +568,20 @@ struct PGPMessageParserTests {
         ] {
             #expect(parser.parse(Data((header + "\n" + body).utf8)) == nil)
         }
+        // A backslash quoted-pair is unescaped by RFC parsers but not by ours.
+        let escaped = "Content-Type: multipart/signed; boundary=\"s\\\\x\"; \(proto)"
+        #expect(parser.parse(Data((escaped + "\n" + body).utf8)) == nil)
+    }
+
+    @Test
+    func `Latin-1 inline clearsigned mail is still recognised`() {
+        var bytes = Data("Subject: x\n\n-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nGr".utf8)
+        bytes.append(0xFC) // ü in ISO-8859-1, invalid as UTF-8
+        bytes.append(Data("ße\n\(sigBlock)\n".utf8))
+        guard case .inlineSigned = parser.parse(bytes) else {
+            Issue.record("Expected .inlineSigned for a Latin-1 body")
+            return
+        }
     }
 }
 

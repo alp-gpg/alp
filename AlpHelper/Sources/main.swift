@@ -49,6 +49,9 @@ final class HelperDelegate: NSObject, NSXPCListenerDelegate {
 
 // A client that disappears mid-write must surface as EPIPE, not kill the helper.
 signal(SIGPIPE, SIG_IGN)
+// Everything the helper or its gpg children create (decrypted files, exports,
+// gpg-agent.conf) is for the user alone; explicit modes (the 0755 shim) still apply.
+umask(0o077)
 
 let appDelegate = HelperDelegate(
     name: BuildConfig.helperMachService,
@@ -67,5 +70,9 @@ let extensionDelegate = HelperDelegate(
 let extensionListener = NSXPCListener(machServiceName: BuildConfig.extensionMachService)
 extensionListener.delegate = extensionDelegate
 extensionListener.resume()
+
+// A pinentry shim from an older build (Spotlight fallback, no signature check)
+// or one whose Alp.app has moved keeps serving passphrases until rewritten.
+Task { await GPGHelper().repairConfiguredPinentryShim() }
 
 dispatchMain()

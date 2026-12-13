@@ -205,17 +205,25 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         // stdin, stdout and stderr all move concurrently: gpg starts emitting
         // output long before it has consumed all of its input, so writing
         // everything first deadlocks as soon as either pipe buffer (~64 KB) fills.
+        // Dedicated threads, not GCD workers: each call blocks up to three
+        // threads, and with many concurrent decrypts (Mail indexing a folder)
+        // the capped GCD pool could run out before a call's stdin writer starts,
+        // deadlocking every call until the watchdog fires.
         let group = DispatchGroup()
         nonisolated(unsafe) var stderrData = Data()
-        DispatchQueue.global().async(group: group) {
+        group.enter()
+        Thread.detachNewThread {
             stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
         }
         if let input, let stdinPipe {
-            DispatchQueue.global().async(group: group) {
+            group.enter()
+            Thread.detachNewThread {
                 // EPIPE means gpg stopped reading (it failed early); its exit
                 // status and stderr carry the real error.
                 try? stdinPipe.fileHandleForWriting.write(contentsOf: input)
                 try? stdinPipe.fileHandleForWriting.close()
+                group.leave()
             }
         }
         let stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
@@ -238,7 +246,7 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
     func runGPG(_ args: [String], input: Data? = nil) async throws -> Data {
         let (stdout, stderr, exitCode) = try await runGPGRaw(args, input: input)
         guard exitCode == 0 else {
-            let errText = String(data: stderr, encoding: .utf8) ?? ""
+            let errText = GPGHelper.gpgText(stderr)
             throw GPGError.processError(exitCode: exitCode, stderr: errText)
         }
         return stdout
@@ -311,10 +319,10 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         ]
         let (stdout, stderr, exitCode) = try await runGPGRaw(args, input: data)
         guard exitCode == 0 else {
-            let errText = String(data: stderr, encoding: .utf8) ?? ""
+            let errText = GPGHelper.gpgText(stderr)
             throw GPGError.processError(exitCode: exitCode, stderr: errText)
         }
-        let stderrText = String(data: stderr, encoding: .utf8) ?? ""
+        let stderrText = GPGHelper.gpgText(stderr)
         let micalg = Self.parseMicalg(from: stderrText) ?? "pgp-sha256"
         return (stdout, micalg)
     }
@@ -389,13 +397,13 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
             }
             let args = ["--batch", "--verify", "--status-fd", "2", sigURL.path, "-"]
             let (_, stderr, _) = try await runGPGRaw(args, input: data)
-            let statusText = String(data: stderr, encoding: .utf8) ?? ""
+            let statusText = GPGHelper.gpgText(stderr)
             let verdict = signatureVerdict(from: statusText)
             return (verdict.isValid, verdict.fingerprint, verdict.displayName)
         } else {
             let args = ["--batch", "--verify", "--status-fd", "2"]
             let (_, stderr, _) = try await runGPGRaw(args, input: data)
-            let statusText = String(data: stderr, encoding: .utf8) ?? ""
+            let statusText = GPGHelper.gpgText(stderr)
             let verdict = signatureVerdict(from: statusText)
             return (verdict.isValid, verdict.fingerprint, verdict.displayName)
         }
@@ -404,19 +412,19 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
     func _listSecretKeys() async throws -> [GPGKeyInfo] {
         let args = ["--list-secret-keys", "--with-colons", "--with-fingerprint"]
         let output = try await runGPG(args)
-        let text = String(data: output, encoding: .utf8) ?? ""
+        let text = GPGHelper.gpgText(output)
         return parseColonKeyListing(text)
     }
 
     func _listAllKeys() async throws -> [GPGKeyInfo] {
         let pubOut = try await runGPG(["--list-keys", "--with-colons", "--with-fingerprint"])
-        var keys = parseColonKeyListing(String(data: pubOut, encoding: .utf8) ?? "")
+        var keys = parseColonKeyListing(GPGHelper.gpgText(pubOut))
         // Cross-reference with secret keys to set hasSecretKey. Mutating
         // hasSecretKey in place preserves every other field — earlier
         // versions rebuilt each GPGKeyInfo via the minimal init and silently
         // dropped subkeys / ownerTrustCode / creationDate / algorithm.
         if let secOut = try? await runGPG(["--list-secret-keys", "--with-colons", "--with-fingerprint"]) {
-            let secFPs = Set(parseColonKeyListing(String(data: secOut, encoding: .utf8) ?? "").map(\.fingerprint))
+            let secFPs = Set(parseColonKeyListing(GPGHelper.gpgText(secOut)).map(\.fingerprint))
             for index in keys.indices {
                 keys[index].hasSecretKey = secFPs.contains(keys[index].fingerprint)
             }
@@ -428,13 +436,13 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         // --show-keys reads key material without importing it (GnuPG ≥ 2.2.14)
         let args = ["--batch", "--show-keys", "--with-colons", "--with-fingerprint", "-"]
         let out = try await runGPG(args, input: armoredKey)
-        return parseColonKeyListing(String(data: out, encoding: .utf8) ?? "")
+        return parseColonKeyListing(GPGHelper.gpgText(out))
     }
 
     func _importKey(_ armoredKey: Data) async throws -> GPGImportResult {
         let args = ["--batch", "--yes", "--status-fd", "2", "--import"]
         let (_, stderr, exitCode) = try await runGPGRaw(args, input: armoredKey)
-        let stderrText = String(data: stderr, encoding: .utf8) ?? ""
+        let stderrText = GPGHelper.gpgText(stderr)
         guard exitCode == 0 else {
             throw GPGError.processError(exitCode: exitCode, stderr: stderrText)
         }
@@ -539,7 +547,7 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
             "--quick-gen-key", userID, "future-default", "default", expire,
         ]
         let (_, stderr, exitCode) = try await runGPGRaw(args)
-        let stderrText = String(data: stderr, encoding: .utf8) ?? ""
+        let stderrText = GPGHelper.gpgText(stderr)
         guard exitCode == 0 else {
             throw GPGError.processError(exitCode: exitCode, stderr: stderrText)
         }
@@ -598,7 +606,7 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
             }
         }
         let listing = try await runGPG(["--list-keys", "--with-colons", "--with-fingerprint", fingerprint])
-        let keys = parseColonKeyListing(String(data: listing, encoding: .utf8) ?? "")
+        let keys = parseColonKeyListing(GPGHelper.gpgText(listing))
         guard let key = keys.first(where: { $0.fingerprint.caseInsensitiveCompare(fingerprint) == .orderedSame }) else {
             throw GPGError.encodingError("key not found")
         }
@@ -700,28 +708,51 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         _ = try await runGPG(args, input: Data(commands.utf8))
     }
 
-    func _revokeUserID(_ fingerprint: String, uidIndex: Int, expectedUserID: String) async throws {
+    func _revokeUserID(_ fingerprint: String, expectedUserID: String) async throws {
         guard Self.isValidFingerprint(fingerprint) else {
             throw GPGError.encodingError("invalid fingerprint")
         }
-        guard uidIndex >= 1, uidIndex <= 50 else {
-            throw GPGError.encodingError("uidIndex must be a positive number ≤ 50")
-        }
-        // The caller's index comes from a copy of the key that may be stale:
-        // confirm the live keyring still has the UID the user chose there.
+        // The UI's copy of the key may be stale, and `--edit-key uid <n>` also
+        // counts photo IDs (`uat`): resolve gpg's own index for the UID the
+        // user chose from the live listing.
         let listing = try await runGPG(["--list-keys", "--with-colons", "--with-fingerprint", fingerprint])
-        let keys = parseColonKeyListing(String(data: listing, encoding: .utf8) ?? "")
-        guard let key = keys.first(where: { $0.fingerprint.caseInsensitiveCompare(fingerprint) == .orderedSame }),
-              key.userIDs.indices.contains(uidIndex - 1),
-              key.userIDs[uidIndex - 1] == expectedUserID
-        else {
+        guard let gpgIndex = Self.editKeyUIDIndex(
+            in: GPGHelper.gpgText(listing), fingerprint: fingerprint, userID: expectedUserID,
+        ) else {
             throw GPGError.encodingError("user ID list changed; reload the key and try again")
         }
         // uid <n> selects, revuid revokes, y confirms, 4 = "User ID is no
         // longer valid" reason code, empty description, y final confirm,
         // save persists. The reason number tracks RFC 4880 §5.2.3.23 too —
         // 4 maps to "user id no longer valid" in gpg's revuid prompt.
-        try await editKey(fingerprint, commands: "uid \(uidIndex)\nrevuid\ny\n4\n\ny\nsave\n")
+        try await editKey(fingerprint, commands: "uid \(gpgIndex)\nrevuid\ny\n4\n\ny\nsave\n")
+    }
+
+    /// 1-based `--edit-key` index of `userID` on the key `fingerprint`, counting
+    /// `uid` and `uat` records in listing order like gpg does; nil when the UID
+    /// is absent or appears more than once.
+    static func editKeyUIDIndex(in colonListing: String, fingerprint: String, userID: String) -> Int? {
+        var inKey = false, awaitingFpr = false, position = 0
+        var matches: [Int] = []
+        for line in colonListing.split(separator: "\n") {
+            let fields = line.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+            switch fields.first {
+            case "pub", "sec":
+                inKey = false; awaitingFpr = true; position = 0
+            case "fpr" where awaitingFpr:
+                awaitingFpr = false
+                inKey = fields.count > 9 && fields[9].caseInsensitiveCompare(fingerprint) == .orderedSame
+            case "uid", "uat":
+                guard inKey else { continue }
+                position += 1
+                if fields[0] == "uid", fields.count > 9, decodeColonField(fields[9]) == userID {
+                    matches.append(position)
+                }
+            default:
+                continue
+            }
+        }
+        return matches.count == 1 ? matches[0] : nil
     }
 
     func _signKey(
@@ -885,7 +916,7 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         let args = ["--list-keys", "--with-colons", "--", email]
         do {
             let output = try await runGPG(args)
-            let text = String(data: output, encoding: .utf8) ?? ""
+            let text = GPGHelper.gpgText(output)
             let keys = parseColonKeyListing(text)
             // gpg `--list-keys <email>` matches UID SUBSTRINGS, so a query for
             // "bob@x.com" also matches a key whose UID is "bob@x.com.evil". Pick
@@ -956,6 +987,19 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         _readPinentryProgram() == Self.pinentryShimPath && Self.shimTargetIsExecutable()
     }
 
+    /// Rewrites our shim when gpg-agent.conf points at it but it is outdated or
+    /// its target is gone. Best effort: a failure leaves the health check to
+    /// flag pinentry as unconfigured.
+    func repairConfiguredPinentryShim() async {
+        guard _readPinentryProgram() == Self.pinentryShimPath, !Self.shimTargetIsExecutable() else { return }
+        do {
+            try await _installAlpPinentry(appBundlePath: Self.embeddingAppBundlePath())
+            log.info("Rewrote outdated pinentry shim")
+        } catch {
+            log.error("Could not rewrite outdated pinentry shim")
+        }
+    }
+
     /// Whether the binary the shim execs (its `PINENTRY="…"` line) is present.
     static func shimTargetIsExecutable(shim: String = pinentryShimPath) -> Bool {
         guard let text = try? String(contentsOfFile: shim, encoding: .utf8),
@@ -1020,7 +1064,9 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         # through the program it execs, so it is verified on each launch.
         PINENTRY="\(pinentry.path)"
         /usr/bin/codesign --verify -R='\(BuildConfig.pinentryRequirement)' "$PINENTRY" 2>/dev/null || {
-            echo "ERR 83886179 AlpPinentry failed its code-signature check"
+            # GPG_ERR_ASS_GENERAL, not the "cancelled" code: this is no user cancel.
+            echo "AlpPinentry failed its code-signature check; reinstall Alp Pinentry in Alp settings" >&2
+            echo "ERR 83886337 AlpPinentry failed its code-signature check"
             exit 1
         }
         exec "$PINENTRY" "$@"
@@ -1268,7 +1314,7 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         _ args: [String], input: Data? = nil,
     ) async throws -> (Data, String?, String?) {
         let (stdout, stderr, exitCode) = try await runGPGRaw(args, input: input)
-        let stderrText = String(data: stderr, encoding: .utf8) ?? ""
+        let stderrText = GPGHelper.gpgText(stderr)
 
         guard exitCode == 0 else {
             throw GPGError.processError(exitCode: exitCode, stderr: stderrText)
@@ -1700,13 +1746,12 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
 
     nonisolated func revokeUserID(
         fingerprint: String,
-        uidIndex: Int,
         expectedUserID: String,
         reply: @escaping @Sendable (NSError?) -> Void,
     ) {
         Task {
             do {
-                try await self._revokeUserID(fingerprint, uidIndex: uidIndex, expectedUserID: expectedUserID)
+                try await self._revokeUserID(fingerprint, expectedUserID: expectedUserID)
                 reply(nil)
             } catch let e as GPGError {
                 reply(e.asNSError)

@@ -370,20 +370,27 @@ struct GPGHelperEditKeyValidationTests {
     func `revokeUserID rejects malformed fingerprint`() async {
         let helper = GPGHelper()
         await #expect(throws: GPGError.self) {
-            try await helper._revokeUserID("nope", uidIndex: 1, expectedUserID: "x")
+            try await helper._revokeUserID("nope", expectedUserID: "x")
         }
     }
 
     @Test
-    func `revokeUserID rejects out-of-range index`() async {
-        let helper = GPGHelper()
-        let valid = "ABCDEF0123456789ABCDEF0123456789ABCDEF01"
-        await #expect(throws: GPGError.self) {
-            try await helper._revokeUserID(valid, uidIndex: 0, expectedUserID: "x")
-        }
-        await #expect(throws: GPGError.self) {
-            try await helper._revokeUserID(valid, uidIndex: 51, expectedUserID: "x")
-        }
+    func `editKeyUIDIndex counts photo IDs like gpg does`() {
+        let fpr = "ABCDEF0123456789ABCDEF0123456789ABCDEF01"
+        let listing = """
+        pub:u:255:22:0123456789ABCDEF:1700000000:::u:::scESC:
+        fpr:::::::::\(fpr):
+        uid:u::::1700000000::H1::Alice <a@work.example>::::::::::0:
+        uat:u::::1700000000::H2::1 2048::::::::::0:
+        uid:u::::1700000000::H3::Alice <a@old.example>::::::::::0:
+        sub:u:255:18:1111111111111111:1700000000::::::e:
+        fpr:::::::::1111111111111111111111111111111111111111:
+        """
+        #expect(GPGHelper.editKeyUIDIndex(in: listing, fingerprint: fpr, userID: "Alice <a@old.example>") == 3)
+        #expect(GPGHelper.editKeyUIDIndex(in: listing, fingerprint: fpr, userID: "Alice <a@work.example>") == 1)
+        #expect(GPGHelper.editKeyUIDIndex(in: listing, fingerprint: fpr, userID: "Mallory <m@x>") == nil)
+        #expect(GPGHelper.editKeyUIDIndex(in: listing, fingerprint: String(repeating: "0", count: 40),
+                                          userID: "Alice <a@old.example>") == nil)
     }
 
     @Test

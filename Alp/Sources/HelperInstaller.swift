@@ -5,6 +5,10 @@ enum HelperInstaller {
     /// UserDefaults key recording the app build whose plist the registered
     /// agent was loaded from.
     private static let registeredBuildKey = "helperRegisteredBuild"
+    /// Set while an automatic re-registration is in progress, so a register
+    /// that fails after the unregister is retried on the next launch instead of
+    /// leaving the agent unregistered for good.
+    private static let refreshPendingKey = "helperRefreshPending"
 
     static var service: SMAppService {
         SMAppService.agent(plistName: BuildConfig.helperPlistName)
@@ -34,10 +38,18 @@ enum HelperInstaller {
     /// up plist changes (e.g. a new Mach service) without the user having to
     /// click "Reinstall Helper". Does nothing for a missing or user-disabled agent.
     static func refreshRegistrationIfStale() {
-        guard service.status == .enabled,
-              UserDefaults.standard.string(forKey: registeredBuildKey) != currentBuild
+        let defaults = UserDefaults.standard
+        guard service.status == .enabled || defaults.bool(forKey: refreshPendingKey),
+              defaults.string(forKey: registeredBuildKey) != currentBuild
         else { return }
-        try? install()
+        defaults.set(true, forKey: refreshPendingKey)
+        do {
+            try install()
+            defaults.removeObject(forKey: refreshPendingKey)
+        } catch {
+            // Leave the flag set; the Setup view shows the unregistered state
+            // and the next launch retries.
+        }
     }
 
     static func uninstall() throws {

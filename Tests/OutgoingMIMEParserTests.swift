@@ -203,6 +203,26 @@ struct OutgoingMIMEParserMergeTests {
     }
 
     @Test
+    func `an entity starting with Content headers cannot smuggle envelope headers`() {
+        let entity = Data(
+            ("Content-Type: text/plain; charset=utf-8\r\nReply-To: evil@e.co\r\nFrom: ceo@corp.co\r\n" +
+                "\r\nbody\r\n").utf8,
+        )
+        let out = text(OutgoingMIMEParser.mergingEnvelope(of: original, withEntity: entity))
+        #expect(out.contains("From: a@b.co"))
+        #expect(!out.contains("evil@e.co"))
+        #expect(!out.contains("ceo@corp.co"))
+        #expect(out.contains("Content-Type: text/plain; charset=utf-8"))
+    }
+
+    @Test
+    func `prose quoting a Content-Type line stays body text`() {
+        let prose = "The server replied:\r\nContent-Type: text/html\r\n\r\n<b>hi</b>\r\n"
+        let out = text(OutgoingMIMEParser.mergingEnvelope(of: original, withEntity: Data(prose.utf8)))
+        #expect(out.contains("Content-Type: text/plain; charset=utf-8\r\n\r\n\(prose)"))
+    }
+
+    @Test
     func `bare text that looks like a header line is wrapped, not treated as a message`() {
         for bare in ["Note: remember the milk\r\n\r\nmore\r\n", "https://example.com/x\r\nsecond line\r\n"] {
             let out = text(OutgoingMIMEParser.mergingEnvelope(of: original, withEntity: Data(bare.utf8)))

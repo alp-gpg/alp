@@ -197,11 +197,11 @@ final class HelperXPCClient: @unchecked Sendable {
         }
     }
 
-    /// `expectedUserID` is the UID text the caller saw at `uidIndex`; the
-    /// helper refuses if the live key holds something else there.
-    func revokeUserID(fingerprint: String, uidIndex: Int, expectedUserID: String) async throws {
+    /// `expectedUserID` is the UID text the user chose; the helper refuses if
+    /// the live key no longer carries exactly that UID.
+    func revokeUserID(fingerprint: String, expectedUserID: String) async throws {
         try await callVoid(timeout: Self.interactiveCallTimeout) {
-            $0.revokeUserID(fingerprint: fingerprint, uidIndex: uidIndex, expectedUserID: expectedUserID, reply: $1)
+            $0.revokeUserID(fingerprint: fingerprint, expectedUserID: expectedUserID, reply: $1)
         }
     }
 

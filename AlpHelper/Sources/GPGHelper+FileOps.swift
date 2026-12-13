@@ -15,28 +15,32 @@ extension GPGHelper {
         outputPath: String,
     ) async throws -> (String?, String?) {
         try Self.validateFileOpPaths(inputPath: inputPath, outputPath: outputPath, requireInputExists: true)
+        // Decrypt into a fresh sibling file and rename it over the target only
+        // after DECRYPTION_OKAY: a cancelled/failed decrypt must neither leave
+        // partial plaintext behind nor delete a file the user chose to replace.
+        let tmpPath = (outputPath as NSString).deletingLastPathComponent
+            + "/.alp-decrypt-\(UUID().uuidString)"
         let args = [
             "--yes", "--status-fd", "2",
             "--decrypt",
-            "--max-output", String(Self.maxDecryptOutput),
-            "--output", outputPath,
+            "--output", tmpPath,
             "--", inputPath,
         ]
         let (_, stderr, exitCode) = try await runGPGRaw(args)
-        let statusText = String(data: stderr, encoding: .utf8) ?? ""
+        let statusText = GPGHelper.gpgText(stderr)
         do {
             guard exitCode == 0 else {
                 throw GPGError.processError(exitCode: exitCode, stderr: statusText)
             }
             try Self.requireDecryptionOkay(statusText)
+            // Decrypted plaintext is for the user alone, whatever the umask said.
+            guard chmod(tmpPath, 0o600) == 0, rename(tmpPath, outputPath) == 0 else {
+                throw GPGError.decryptionFailed("could not write \((outputPath as NSString).lastPathComponent)")
+            }
         } catch {
-            // gpg may have written part of the plaintext before failing (a
-            // truncated or tampered file); don't leave it looking like output.
-            try? FileManager.default.removeItem(atPath: outputPath)
+            unlink(tmpPath)
             throw error
         }
-        // Decrypted plaintext is for the user alone, whatever the umask said.
-        chmod(outputPath, 0o600)
         // Only report a signer for a fully-valid (GOODSIG) signature; a
         // revoked/expired-key signature must not surface as an authenticated
         // signer on the decrypted file.
@@ -68,7 +72,7 @@ extension GPGHelper {
         // gpg --verify exits non-zero for bad/untrusted signatures, which is
         // a valid outcome rather than a hard error. Mirror _verify(data:).
         let (_, stderr, _) = try await runGPGRaw(args)
-        let statusText = String(data: stderr, encoding: .utf8) ?? ""
+        let statusText = GPGHelper.gpgText(stderr)
         let verdict = signatureVerdict(from: statusText)
         let trust = Self.parseTrustLevel(from: statusText)
         return (verdict.isValid, verdict.fingerprint, verdict.displayName, trust)

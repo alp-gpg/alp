@@ -111,10 +111,10 @@ struct GPGKeyLifecycleTests {
         let second = try #require(withSecond.userIDs.last)
         // A stale copy of the key must not be able to revoke a different UID.
         await #expect(throws: GPGError.self) {
-            try await helper._revokeUserID(fingerprint, uidIndex: 2, expectedUserID: "Someone Else <x@alp.invalid>")
+            try await helper._revokeUserID(fingerprint, expectedUserID: "Someone Else <x@alp.invalid>")
         }
         #expect(try !colonListing(fingerprint).contains("uid:r:"))
-        try await helper._revokeUserID(fingerprint, uidIndex: 2, expectedUserID: second)
+        try await helper._revokeUserID(fingerprint, expectedUserID: second)
         #expect(try colonListing(fingerprint).contains("uid:r:"))
     }
 

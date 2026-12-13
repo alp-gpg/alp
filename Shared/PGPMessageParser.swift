@@ -99,20 +99,27 @@ struct PGPMessageParser {
                 .map { .inline(ciphertext: $0) }
         }
         if body.starts(with: Data(Self.beginPGPSigned.utf8)) {
-            let lines = (String(data: body, encoding: .utf8) ?? "").split(
-                separator: "\n",
-                omittingEmptySubsequences: false,
-            )
-            .map { $0.hasSuffix("\r") ? $0.dropLast() : $0 }
-            func count(_ marker: String) -> Int {
-                lines.count { $0 == marker }
-            }
-            guard count(Self.beginPGPSigned) == 1, count(Self.beginPGPSignature) == 1,
-                  count(Self.endPGPSignature) == 1, lines.last == Self.endPGPSignature[...]
-            else { return nil }
+            let text = String(data: body, encoding: .utf8) ?? String(data: body, encoding: .isoLatin1) ?? ""
+            guard Self.isSingleClearsignBlock(text) else { return nil }
             return .inlineSigned(signedBody: body)
         }
         return nil
+    }
+
+    /// True when `text` (already trimmed) is exactly one clearsigned block:
+    /// its only armor lines are the BEGIN SIGNED MESSAGE first line, one BEGIN
+    /// SIGNATURE and the END SIGNATURE last line. gpg verifies the first valid
+    /// signature it finds and ignores everything else, so any extra text or
+    /// armor (including a forged first line that merely starts with the
+    /// marker) would ride along under a "valid" badge. Dash-escaped quoted
+    /// armor ("- -----BEGIN …") is fine.
+    static func isSingleClearsignBlock(_ text: String) -> Bool {
+        // \.isNewline: in Swift "\r\n" is one Character, so splitting on "\n"
+        // alone would never split CRLF text.
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        let armor = lines.filter { $0.hasPrefix("-----BEGIN PGP") || $0.hasPrefix("-----END PGP") }
+        return lines.first == beginPGPSigned[...] && lines.last == endPGPSignature[...]
+            && armor == [beginPGPSigned[...], beginPGPSignature[...], endPGPSignature[...]]
     }
 
     // MARK: – Byte helpers
@@ -247,6 +254,9 @@ private struct Entity {
                 val = String(val.dropFirst().dropLast()).replacingOccurrences(of: "\\\"", with: "\"")
             }
             guard params[key] == nil, !key.hasPrefix("boundary*"), !key.hasPrefix("protocol*") else { return nil }
+            // Quoted-pair escapes other than \" are left literal here but
+            // unescaped by RFC-compliant parsers: refuse rather than disagree.
+            if key == "boundary" || key == "protocol", val.contains("\\") { return nil }
             params[key] = val
         }
         return (segments[0].trimmingCharacters(in: .whitespaces).lowercased(), params)

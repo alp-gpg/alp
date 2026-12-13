@@ -144,7 +144,7 @@ final class UpdateChecker {
                 return .failed("Update manifest was malformed.")
             }
             guard now < deadline else {
-                return .failed("Update manifest has expired.")
+                return .failed("Update information is out of date. Check the Alp website for new releases.")
             }
         }
         guard Self.isVersion(release.version, newerThan: currentVersion) else {
@@ -173,7 +173,7 @@ final class UpdateChecker {
         else { return false }
         let path = url.path
         switch host {
-        case "github.com": return path.hasPrefix("/alp-gpg/alp/")
+        case "github.com": return path.hasPrefix("/alp-gpg/alp/releases/") // not issues/discussions anyone can write
         case "alp-gpg.github.io": return path == "/alp" || path.hasPrefix("/alp/")
         default: return false
         }

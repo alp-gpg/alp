@@ -80,7 +80,9 @@ final class ComposeViewModel {
         let saved = email.flatMap { defaults?.string(forKey: defaultsKey(forSender: $0)) }
         let global = defaults?.string(forKey: "defaultSignerFingerprint")
         guard let available else { return saved ?? global }
-        let usable = available.filter { !$0.isExpired && $0.capabilities.lowercased().contains("s") }
+        // Uppercase `S` = the key as a whole can still sign (revoked, expired and
+        // disabled keys keep only the lowercase letter).
+        let usable = available.filter { $0.isUsable && $0.capabilities.contains("S") }
         if let saved, usable.contains(where: { $0.fingerprint == saved }) {
             return saved
         }

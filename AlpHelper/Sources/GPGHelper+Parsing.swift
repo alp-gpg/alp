@@ -91,6 +91,13 @@ extension GPGHelper {
     /// `\x0a`/`\x0d`/`\x3e` text that the downstream `<…>`-email extraction
     /// mis-parses. Escapes are decoded to raw bytes then read back as UTF-8 so
     /// multi-byte sequences (e.g. `\xc3\xa9` → "é") survive.
+    /// gpg output as text. Lenient: one non-UTF-8 byte (a legacy Latin-1 UID)
+    /// must not blank out the whole status stream or key listing — the ASCII
+    /// status keywords and colon structure survive either decoding.
+    static func gpgText(_ data: Data) -> String {
+        String(bytes: data, encoding: .utf8) ?? String(bytes: data, encoding: .isoLatin1) ?? ""
+    }
+
     static func decodeColonField(_ field: String) -> String {
         guard field.contains("\\x") else { return field }
         var bytes: [UInt8] = []
@@ -167,7 +174,7 @@ extension GPGHelper {
                 userIDValidity: primaryUIDValidity,
                 isRevoked: primaryValidity == "r",
                 isDisabled: primaryCapabilities.contains("D"),
-                isInvalid: primaryValidity == "i",
+                isInvalid: primaryValidity == "i" || primaryValidity == "n", // n: gpg says not valid
             ))
             primaryFingerprint = nil
             primaryUIDs = []

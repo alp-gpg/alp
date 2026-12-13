@@ -80,4 +80,15 @@ struct ComposeSessionStoreTests {
         #expect(signer == "FEEDFACEFEEDFACEFEEDFACEFEEDFACEFEEDFACE")
         #expect(inline == false)
     }
+
+    @Test
+    func `a late unregister of an ended session keeps a newer session for the same context`() throws {
+        let store = try makeStore()
+        let context = UUID(), old = UUID(), new = UUID()
+        let newSigner = String(repeating: "B", count: 40)
+        store.register(contextID: context, sessionID: old, signer: String(repeating: "A", count: 40))
+        store.register(contextID: context, sessionID: new, signer: newSigner)
+        store.unregister(contextID: context, sessionID: old)
+        #expect(store.state(forContextID: context).signerFingerprint == newSigner)
+    }
 }

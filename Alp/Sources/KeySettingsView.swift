@@ -294,10 +294,10 @@ struct KeySettingsView: View {
             // when the sheet opened goes stale after every subkey/UID edit.
             KeyDetailSheet(
                 key: vm.allKeys.first { $0.fingerprint == key.fingerprint } ?? key,
-                onRevokeUID: { uidIndex, userID in
+                onRevokeUID: { userID in
                     await runHelperAction("Revoke UID") {
                         try await HelperXPCClient.shared.revokeUserID(
-                            fingerprint: key.fingerprint, uidIndex: uidIndex, expectedUserID: userID,
+                            fingerprint: key.fingerprint, expectedUserID: userID,
                         )
                         await vm.refreshKeys()
                     }

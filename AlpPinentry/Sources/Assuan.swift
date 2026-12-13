@@ -170,6 +170,12 @@ func sanitizeDisplayText(_ s: String, maxLength: Int, allowNewlines: Bool = fals
             if allowNewlines { out.append(scalar) }
             continue
         }
+        // ZWJ/ZWNJ (format chars) are needed for emoji and Indic/Persian
+        // names; only the bidi controls that can reorder text are dropped.
+        if scalar == "\u{200C}" || scalar == "\u{200D}" {
+            out.append(scalar)
+            continue
+        }
         switch scalar.properties.generalCategory {
         case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .surrogate:
             continue

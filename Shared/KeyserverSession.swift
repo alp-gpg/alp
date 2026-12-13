@@ -126,7 +126,9 @@ enum KeyserverSession {
     ) async throws -> (Data, URLResponse) {
         do {
             return try await session.boundedData(for: request, maxBytes: maxBytes)
-        } catch where error is URLError && pinningDelegate.failedRecently {
+        } catch
+            where error is URLError && session === shared && isStrictPinningEnabled && pinningDelegate.failedRecently
+        {
             throw PinningError()
         }
     }

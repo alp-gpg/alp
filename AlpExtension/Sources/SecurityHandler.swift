@@ -96,6 +96,7 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
             // intends to encrypt (§5.3).
 
             var missingEmails: [String] = []
+            var lookupFailure: Error? // e.g. ambiguousRecipient: say why, not just "missing"
             var helperDown = false
             for email in emails {
                 do {
@@ -108,6 +109,7 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
                     break
                 } catch {
                     missingEmails.append(email)
+                    lookupFailure = lookupFailure ?? error
                 }
             }
 
@@ -127,8 +129,8 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
             let encryptionError: NSError? = (shouldEncrypt && !missingEmails.isEmpty) ?
                 NSError(domain: MEMessageSecurityErrorDomain,
                         code: 0,
-                        userInfo: [NSLocalizedDescriptionKey:
-                            "Missing public keys for: \(missingEmails.joined(separator: ", "))"]) : nil
+                        userInfo: [NSLocalizedDescriptionKey: lookupFailure?.localizedDescription
+                            ?? "Missing public keys for: \(missingEmails.joined(separator: ", "))"]) : nil
             handler(MEOutgoingMessageEncodingStatus(
                 canSign: canSign,
                 canEncrypt: missingEmails.isEmpty,

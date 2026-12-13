@@ -9,7 +9,7 @@ struct KeyDetailSheet: View {
     /// Called when the user picks "Revoke" on a UID: the 1-based index gpg
     /// expects on its `uid <n>` edit-key command, plus the UID text shown at
     /// that index so the helper can refuse if the key changed meanwhile.
-    let onRevokeUID: (_ uidIndex: Int, _ userID: String) async -> Void
+    let onRevokeUID: (_ userID: String) async -> Void
     /// Called when the user picks "Revoke" on a subkey row, with its fingerprint.
     let onRevokeSubkey: (_ subkeyFingerprint: String) async -> Void
     /// Called when the user picks "Delete" on a subkey row, with its fingerprint.
@@ -19,13 +19,8 @@ struct KeyDetailSheet: View {
     /// prompts once.
     let onCleanupSubkeys: (_ subkeyFingerprints: [String]) async -> Void
 
-    private struct PendingUID {
-        let index: Int
-        let userID: String
-    }
-
     @Environment(\.dismiss) private var dismiss
-    @State private var uidPendingRevoke: PendingUID?
+    @State private var uidPendingRevoke: String?
     @State private var subkeyPendingRevoke: String?
     @State private var subkeyPendingDelete: String?
     @State private var showingCleanupAlert = false
@@ -110,7 +105,7 @@ struct KeyDetailSheet: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("User IDs")
                 .font(.headline)
-            ForEach(Array(key.userIDs.enumerated()), id: \.offset) { offset, uid in
+            ForEach(Array(key.userIDs.enumerated()), id: \.offset) { _, uid in
                 HStack(alignment: .top) {
                     Image(systemName: "person.text.rectangle")
                         .foregroundStyle(.secondary)
@@ -122,7 +117,7 @@ struct KeyDetailSheet: View {
                         Menu {
                             Button("Revoke this UID…", role: .destructive) {
                                 // gpg uses 1-based UID indices.
-                                uidPendingRevoke = PendingUID(index: offset + 1, userID: uid)
+                                uidPendingRevoke = uid
                             }
                         } label: {
                             Image(systemName: "ellipsis.circle")
@@ -154,7 +149,7 @@ struct KeyDetailSheet: View {
             Button("Revoke", role: .destructive) {
                 if let pending = uidPendingRevoke {
                     Task {
-                        await onRevokeUID(pending.index, pending.userID)
+                        await onRevokeUID(pending)
                         uidPendingRevoke = nil
                     }
                 }

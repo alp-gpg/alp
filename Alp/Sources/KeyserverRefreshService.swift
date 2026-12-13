@@ -18,6 +18,8 @@ enum KeyserverRefreshError: Error, Equatable {
     /// the one we requested. Treated as a *security* failure: the local
     /// keyring is never touched in this case.
     case fingerprintMismatch(requested: String, got: String?)
+    /// The fingerprint to refresh is not 40 or 64 hex characters.
+    case invalidFingerprint
 }
 
 /// Network-facing seam for tests. Production uses `LiveKeyserverFetcher`
@@ -34,14 +36,17 @@ enum FetchedKey {
 /// Production fetcher against https://keys.openpgp.org over the pinned session.
 struct LiveKeyserverFetcher: KeyserverFetcher {
     func fetch(fingerprint: String) async throws -> FetchedKey {
+        guard KeyserverRefreshService.isValidFingerprint(fingerprint) else {
+            throw KeyserverRefreshError.invalidFingerprint
+        }
         var components = URLComponents()
         components.scheme = "https"
         components.host = "keys.openpgp.org"
         components.percentEncodedPath = "/vks/v1/by-fingerprint/" + fingerprint
         guard let url = components.url, url.scheme == "https" else {
-            throw KeyserverRefreshError.fingerprintMismatch(requested: fingerprint, got: nil)
+            throw KeyserverRefreshError.invalidFingerprint
         }
-        let (data, response) = try await KeyserverSession.shared.data(from: url)
+        let (data, response) = try await KeyserverSession.load(from: url, maxBytes: 1024 * 1024)
         guard let http = response as? HTTPURLResponse else { return .notPublished }
         switch http.statusCode {
         case 200: return .found(data)
@@ -78,14 +83,23 @@ struct KeyserverRefreshService {
         self.importer = importer
     }
 
+    /// 40 (v4) or 64 (v6) hex characters.
+    static func isValidFingerprint(_ fingerprint: String) -> Bool {
+        [40, 64].contains(fingerprint.utf8.count) && fingerprint.utf8
+            .allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || (0x61 ... 0x66).contains($0 | 0x20) }
+    }
+
     func refresh(fingerprint expected: String) async throws -> KeyserverRefreshOutcome {
+        guard Self.isValidFingerprint(expected) else { throw KeyserverRefreshError.invalidFingerprint }
         let fetched = try await fetcher.fetch(fingerprint: expected)
         switch fetched {
         case .notPublished:
             return .notPublished
         case let .found(data):
             let previewed = try await importer.previewKey(data)
-            guard previewed.first?.fingerprint == expected else {
+            // Exactly one key, and it must be the one we asked for: the blob is
+            // imported whole, so any extra key in it would be imported too.
+            guard previewed.count == 1, previewed[0].fingerprint.uppercased() == expected.uppercased() else {
                 throw KeyserverRefreshError.fingerprintMismatch(
                     requested: expected,
                     got: previewed.first?.fingerprint,

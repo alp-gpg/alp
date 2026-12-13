@@ -178,9 +178,10 @@ private struct MissingKeysView: View {
         case .findKey:
             states[email] = .searching
             do {
-                let armoredKey = try await KeyserverClient.fetch(email: email)
-                let preview = await (try? GPGXPCClient.shared.previewKey(armoredKey)) ?? []
-                states[email] = .found(armoredKey: armoredKey, preview: preview)
+                let (armoredKey, source) = try await KeyserverClient.fetch(email: email)
+                let preview = try await GPGXPCClient.shared.previewKey(armoredKey)
+                let key = try KeyserverKeyCheck.verify(preview: preview, email: email)
+                states[email] = .found(armoredKey: armoredKey, key: key, source: source)
             } catch KeyserverClient.Error.notFound {
                 states[email] = .notFound
             } catch {
@@ -206,7 +207,7 @@ private struct MissingKeysView: View {
 private enum RowState {
     case idle
     case searching
-    case found(armoredKey: Data, preview: [GPGKeyInfo])
+    case found(armoredKey: Data, key: GPGKeyInfo, source: String)
     case notFound
     case searchError(String)
     case importing
@@ -246,7 +247,7 @@ private struct EmailRow: View {
             }
         case .searching, .importing:
             ProgressView().controlSize(.mini)
-        case let .found(key, _):
+        case let .found(key, _, _):
             HStack(spacing: 6) {
                 Button("Cancel") { Task { await perform(.reset) } }
                     .buttonStyle(.borderless).controlSize(.mini).font(.caption)
@@ -265,16 +266,17 @@ private struct EmailRow: View {
     @ViewBuilder
     private var detail: some View {
         switch state {
-        case let .found(_, preview):
-            if let key = preview.first {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(key.displayName)
-                        .font(.caption).foregroundStyle(.primary)
-                    Text(key.shortFingerprint)
-                        .font(.caption2.monospaced()).foregroundStyle(.secondary)
-                }
-                .padding(.leading, 4)
+        case let .found(_, key, source):
+            VStack(alignment: .leading, spacing: 2) {
+                Text(key.displayName)
+                    .font(.caption).foregroundStyle(.primary)
+                Text(key.fingerprint)
+                    .font(.caption2.monospaced()).foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                Text("Source: \(source)")
+                    .font(.caption2).foregroundStyle(.secondary)
             }
+            .padding(.leading, 4)
         case .notFound:
             Text("No key found on keys.openpgp.org")
                 .font(.caption).foregroundStyle(.secondary)
@@ -295,11 +297,15 @@ private enum KeyserverClient {
         case notFound
         case httpError(Int)
         case networkError(Swift.Error)
+        /// Strict pinning rejected keys.openpgp.org. Aborts the whole lookup.
+        case pinningFailed
 
         var errorDescription: String? {
             switch self {
             case .notFound:
                 return "No key found on keys.openpgp.org"
+            case .pinningFailed:
+                return KeyserverSession.PinningError().localizedDescription
             case let .httpError(code):
                 return "Keyserver returned error \(code)"
             case let .networkError(inner):
@@ -318,7 +324,8 @@ private enum KeyserverClient {
         }
     }
 
-    static func fetch(email: String) async throws -> Data {
+    /// Returns the key blob and the label of the source that served it.
+    static func fetch(email: String) async throws -> (Data, source: String) {
         // Sources are tried in priority order; first hit wins. The order
         // is: pinned keys.openpgp.org → WKD (advanced + direct) → Proton's
         // PKS endpoint → the HKPS pool. Each hop falls through on
@@ -327,7 +334,9 @@ private enum KeyserverClient {
         var lastNetworkError: Swift.Error?
         for source in fallbackOrder {
             do {
-                return try await source.fetch(email)
+                return try await (source.fetch(email), source.label)
+            } catch Error.pinningFailed {
+                throw Error.pinningFailed // never fall through to unpinned sources
             } catch Error.notFound {
                 continue
             } catch let Error.networkError(inner) {
@@ -359,6 +368,8 @@ private enum KeyserverClient {
             Source(label: "HKPS pool", fetch: fetchHKPSPool),
         ]
     }
+
+    private static let maxKeyBytes = 1024 * 1024
 
     private static let openSession: URLSession = .makeWKDSession()
 
@@ -393,17 +404,16 @@ private enum KeyserverClient {
         components.scheme = "https"
         components.host = host
         components.path = "/pks/lookup"
-        components.queryItems = [
-            URLQueryItem(name: "op", value: "get"),
-            URLQueryItem(name: "options", value: "mr"),
-            URLQueryItem(name: "search", value: email),
-        ]
+        // Encode by hand: URLQueryItem leaves `+` and `&` as they are.
+        components.percentEncodedQuery = "op=get&options=mr&search=" + WKDClient.percentEncode(email)
         guard let url = components.url, url.scheme == "https" else {
             throw Error.notFound
         }
         let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await session.data(from: url)
+            (data, response) = try await session.boundedData(from: url, maxBytes: maxKeyBytes)
+        } catch is ResponseTooLargeError {
+            throw Error.httpError(0)
         } catch {
             throw Error.networkError(error)
         }
@@ -432,9 +442,7 @@ private enum KeyserverClient {
     private static func fetchOpenPGPDirectory(email: String) async throws -> Data {
         // Build with URLComponents so scheme and host are fixed — a crafted
         // email cannot introduce a new host or additional path segments.
-        guard let encoded = email.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
-            throw Error.notFound
-        }
+        let encoded = WKDClient.percentEncode(email)
         var components = URLComponents()
         components.scheme = "https"
         components.host = "keys.openpgp.org"
@@ -445,7 +453,11 @@ private enum KeyserverClient {
 
         let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await KeyserverSession.shared.data(from: url)
+            (data, response) = try await KeyserverSession.load(from: url, maxBytes: maxKeyBytes)
+        } catch is KeyserverSession.PinningError {
+            throw Error.pinningFailed
+        } catch is ResponseTooLargeError {
+            throw Error.httpError(0)
         } catch {
             throw Error.networkError(error)
         }

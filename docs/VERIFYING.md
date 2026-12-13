@@ -96,10 +96,25 @@ key: `keys.openpgp.org`, the recipient domain's Web Key Directory,
 address triggers a **local** keyring lookup, not a network call.
 
 SPKI certificate pinning applies to `keys.openpgp.org` traffic
-(`Shared/KeyserverSession.swift`). WKD, Proton, and Ubuntu-pool
-lookups and the opt-in update check use plain TLS — their hosts are
-either user-derived (WKD) or secondary sources that rotate
-certificates on their own schedule.
+(`Shared/KeyserverSession.swift`). Strict pinning is **on by default**
+(General → Keyserver Security): a pin mismatch blocks the connection and
+_Find Key_ stops instead of trying other sources. With the toggle off, a
+mismatch falls back to normal TLS and shows a warning. Redirects off
+`keys.openpgp.org` are refused. WKD, Proton, and Ubuntu-pool lookups and
+the opt-in update check use plain TLS — their hosts are either
+user-derived (WKD) or secondary sources that rotate certificates on
+their own schedule; they follow only same-host https redirects.
+
+Keys found by _Find Key_ are previewed before import: Alp requires
+exactly one key whose user IDs include the address you looked up, and
+shows its full fingerprint and source. Compare the fingerprint with the
+owner out of band for anything sensitive. All responses are size-capped
+while streaming.
+
+The update manifest (`release.json`) is Ed25519-signed, its download URL
+is limited to `github.com/alp-gpg/alp/` and `alp-gpg.github.io/alp/`,
+and an optional signed `expires` timestamp makes the updater ignore a
+stale (replayed) manifest.
 
 ## 4. Audit the source code
 

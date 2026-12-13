@@ -26,6 +26,8 @@ enum KeyserverUploader {
     static let host = "keys.openpgp.org"
     static let uploadPath = "/vks/v1/upload"
     static let verifyPath = "/vks/v1/request-verify"
+    /// VKS replies are tiny JSON; anything bigger is not a real reply.
+    static let maxReplyBytes = 256 * 1024
 
     /// Server reply summarising the upload outcome. The verification step
     /// uses `token`; the UI shows `addresses` with the per-UID `status`.
@@ -104,17 +106,21 @@ enum KeyserverUploader {
     ) async throws -> (Data, HTTPURLResponse) {
         let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await KeyserverSession.load(request, session: session, maxBytes: maxReplyBytes)
+        } catch let error as KeyserverSession.PinningError {
+            throw error
+        } catch is ResponseTooLargeError {
+            throw Error.malformedResponse
         } catch {
-            log.warning("VKS request failed: \(error.localizedDescription, privacy: .public)")
+            log.warning("VKS request failed: \(error.localizedDescription)")
             throw Error.networkError(error)
         }
         guard let http = response as? HTTPURLResponse else {
             throw Error.malformedResponse
         }
         guard (200 ... 299).contains(http.statusCode) else {
-            let body = String(data: data, encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let body = String(String(data: data, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines).prefix(200) ?? "")
             throw Error.httpError(http.statusCode, body: body)
         }
         return (data, http)

@@ -4,10 +4,66 @@ import os.log
 
 private let log = Logger(subsystem: "app.alp.Alp", category: "KeyserverPinning")
 
+/// Thrown when a response exceeds the caller's size cap.
+struct ResponseTooLargeError: Error {}
+
+extension URLSession {
+    /// Like `data(for:)` but aborts while streaming once more than `maxBytes`
+    /// arrive, so a hostile host cannot make us buffer an unbounded body.
+    func boundedData(for request: URLRequest, maxBytes: Int) async throws -> (Data, URLResponse) {
+        let (bytes, response) = try await self.bytes(for: request)
+        if response.expectedContentLength > Int64(maxBytes) {
+            throw ResponseTooLargeError()
+        }
+        var data = Data()
+        for try await byte in bytes {
+            data.append(byte)
+            if data.count > maxBytes {
+                throw ResponseTooLargeError()
+            }
+        }
+        return (data, response)
+    }
+
+    func boundedData(from url: URL, maxBytes: Int) async throws -> (Data, URLResponse) {
+        try await boundedData(for: URLRequest(url: url), maxBytes: maxBytes)
+    }
+}
+
+/// Session delegate that only follows https redirects that stay on the
+/// original host. Anything else is returned to the caller as the 3xx response
+/// (which every caller treats as a failure), so a server cannot bounce a
+/// lookup to another host, or past the certificate pin.
+class SameHostRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection _: HTTPURLResponse,
+        newRequest request: URLRequest,
+    ) async -> URLRequest? {
+        guard let new = request.url, new.scheme == "https",
+              let host = new.host?.lowercased(),
+              host == task.originalRequest?.url?.host?.lowercased()
+        else { return nil }
+        return request
+    }
+}
+
 /// URLSession configured with certificate pinning for keys.openpgp.org.
-/// On pin mismatch, falls back to standard TLS and posts a notification
-/// so the UI can warn the user.
+/// In the default (strict) mode a pin mismatch aborts the connection and
+/// surfaces as `PinningError`; with strict mode off it falls back to standard
+/// TLS and posts a notification so the UI can warn the user.
 enum KeyserverSession {
+    /// A pin mismatch in strict mode. Distinct from a network error so callers
+    /// stop instead of falling through to unpinned sources.
+    struct PinningError: Swift.Error, LocalizedError {
+        var errorDescription: String? {
+            String(
+                localized: "The keyserver's certificate did not match Alp's pinned certificate; the connection was blocked.",
+            )
+        }
+    }
+
     /// The pinned host.
     static let host = "keys.openpgp.org"
 
@@ -16,17 +72,16 @@ enum KeyserverSession {
     /// surface a non-blocking warning. Object is the mismatched host (String).
     static let pinningDegradedNotification = Notification.Name("app.alp.Alp.keyserverPinningDegraded")
 
-    /// App-group key for the "Strict Pinning" toggle. When true, a pin
-    /// mismatch cancels the TLS handshake instead of falling back to ATS.
-    /// Default is off so first-run / users behind MITM-proxies are not
-    /// silently broken — opt-in for high-risk environments.
+    /// App-group key for the "Strict Pinning" toggle. When true (the default),
+    /// a pin mismatch cancels the TLS handshake instead of falling back to
+    /// ATS. Users behind MITM proxies can turn it off in Settings.
     static let strictPinningDefaultsKey = "strictKeyserverPinning"
 
     /// Reads the strict-pinning toggle from the shared app group so both the
     /// main app and the Mail extension honor the same setting.
     static var isStrictPinningEnabled: Bool {
         UserDefaults(suiteName: BuildConfig.appGroup)?
-            .bool(forKey: strictPinningDefaultsKey) ?? false
+            .object(forKey: strictPinningDefaultsKey) as? Bool ?? true
     }
 
     /// SHA-256 hashes of public key data (SecKeyCopyExternalRepresentation) for
@@ -55,16 +110,42 @@ enum KeyserverSession {
         return Set(base64Hashes.compactMap { Data(base64Encoded: $0) })
     }()
 
-    /// Shared session with pinning delegate. Falls back to standard TLS on pin mismatch.
-    static let shared: URLSession = {
-        let delegate = PinningDelegate()
-        return URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
-    }()
+    private static let pinningDelegate = PinningDelegate()
+
+    /// Shared session with pinning delegate. Redirects off keys.openpgp.org
+    /// are refused. Prefer `load(_:)` so a strict-mode pin failure is reported
+    /// as `PinningError`.
+    static let shared = URLSession(configuration: .ephemeral, delegate: pinningDelegate, delegateQueue: nil)
+
+    /// Size-capped request over `session` (the pinned session by default).
+    /// A pin failure in strict mode is rethrown as `PinningError`.
+    static func load(
+        _ request: URLRequest,
+        session: URLSession = shared,
+        maxBytes: Int,
+    ) async throws -> (Data, URLResponse) {
+        do {
+            return try await session.boundedData(for: request, maxBytes: maxBytes)
+        } catch where error is URLError && pinningDelegate.failedRecently {
+            throw PinningError()
+        }
+    }
+
+    static func load(from url: URL, session: URLSession = shared, maxBytes: Int) async throws -> (Data, URLResponse) {
+        try await load(URLRequest(url: url), session: session, maxBytes: maxBytes)
+    }
 }
 
-private final class PinningDelegate: NSObject, URLSessionDelegate, Sendable {
+private final class PinningDelegate: SameHostRedirectDelegate, @unchecked Sendable {
     /// Only post the degraded notification once per process to avoid spamming.
     private let hasNotified = OSAllocatedUnfairLock(initialState: false)
+    private let lastStrictFailure = OSAllocatedUnfairLock<Date?>(initialState: nil)
+
+    /// A cancelled handshake surfaces as a bare `URLError`; this tells the
+    /// caller it was our pin check, not a plain network failure.
+    var failedRecently: Bool {
+        lastStrictFailure.withLock { $0.map { Date().timeIntervalSince($0) < 10 } ?? false }
+    }
 
     func urlSession(
         _: URLSession,
@@ -107,6 +188,7 @@ private final class PinningDelegate: NSObject, URLSessionDelegate, Sendable {
         // to standard ATS validation and notify the UI so the user is warned.
         let strict = KeyserverSession.isStrictPinningEnabled
         if strict {
+            lastStrictFailure.withLock { $0 = Date() }
             log.error("Certificate pin mismatch for \(KeyserverSession.host) — strict pinning enabled, cancelling")
         } else {
             log.warning("Certificate pin mismatch for \(KeyserverSession.host) — falling back to standard TLS")

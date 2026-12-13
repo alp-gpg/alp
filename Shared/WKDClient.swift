@@ -12,8 +12,9 @@ private let log = Logger(subsystem: "app.alp.Alp", category: "WKD")
 ///
 /// We try the advanced URL first because it is what the spec recommends and
 /// what most providers (proton.me, gnupg.org, gmx.de) implement. The direct
-/// URL is checked only when advanced returns 4xx so we can support legacy
-/// installations that haven't moved to the subdomain.
+/// URL is tried whenever advanced fails softly (4xx, 5xx, or a network error
+/// such as no `openpgpkey.` DNS record), covering installations that never
+/// set up the subdomain.
 ///
 /// Servers respond with **binary** OpenPGP key material (no ASCII armor). The
 /// helper's `importKey` accepts both forms — gpg auto-detects.
@@ -41,39 +42,48 @@ enum WKDClient {
         }
     }
 
+    /// Shared session so the redirect delegate is not leaked per lookup.
+    static let defaultSession: URLSession = .makeWKDSession()
+
     /// Fetch the binary OpenPGP key data for `email` via WKD, trying advanced
     /// then direct URL variants. Returns the raw key bytes ready to feed into
     /// the helper's `importKey` or `previewKey`.
     static func fetch(
         email: String,
-        session: URLSession = .makeWKDSession(),
+        session: URLSession = defaultSession,
     ) async throws -> Data {
         guard let parts = parseEmail(email) else {
             throw Error.malformedEmail
         }
         let (localpart, domain) = parts
-        let hash = zbase32(sha1(Data(localpart.lowercased().utf8)))
+        let hash = zbase32(sha1(Data(asciiLowercased(localpart).utf8)))
 
-        let queryEncoded = localpart.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? localpart
-        let advanced = "https://openpgpkey.\(domain)/.well-known/openpgpkey/\(domain)/hu/\(hash)?l=\(queryEncoded)"
-        let direct = "https://\(domain)/.well-known/openpgpkey/hu/\(hash)?l=\(queryEncoded)"
+        let l = percentEncode(localpart)
+        let advanced = "https://openpgpkey.\(domain)/.well-known/openpgpkey/\(domain)/hu/\(hash)?l=\(l)"
+        let direct = "https://\(domain)/.well-known/openpgpkey/hu/\(hash)?l=\(l)"
 
+        // Most domains have no `openpgpkey.` subdomain (DNS failure), so any
+        // soft failure of the advanced method falls through to the direct one;
+        // the direct method's verdict is the final answer.
+        var last: Error = .notFound
         for urlString in [advanced, direct] {
             guard let url = URL(string: urlString), url.scheme == "https" else { continue }
             do {
                 return try await fetchOne(url: url, session: session)
-            } catch Error.notFound {
-                continue // try the next variant
-            } catch let Error.httpError(code) where (400 ... 499).contains(code) {
-                continue
+            } catch let error as Error {
+                if case .responseTooLarge = error { throw error }
+                last = error
             }
         }
-        throw Error.notFound
+        if case let .httpError(code) = last, (400 ... 499).contains(code) {
+            throw Error.notFound
+        }
+        throw last
     }
 
     private static func fetchOne(url: URL, session: URLSession) async throws -> Data {
         do {
-            let (data, response) = try await session.data(from: url)
+            let (data, response) = try await session.boundedData(from: url, maxBytes: Int(maxResponseBytes))
             if let http = response as? HTTPURLResponse {
                 if http.statusCode == 404 {
                     throw Error.notFound
@@ -82,12 +92,11 @@ enum WKDClient {
                     throw Error.httpError(http.statusCode)
                 }
             }
-            guard data.count <= Int(maxResponseBytes) else {
-                throw Error.responseTooLarge
-            }
             return data
         } catch let e as Error {
             throw e
+        } catch is ResponseTooLargeError {
+            throw Error.responseTooLarge
         } catch {
             let host = url.host ?? "?"
             // host is the correspondent's email domain and the error text may
@@ -104,16 +113,48 @@ enum WKDClient {
     }
 
     /// Splits `local@domain` into `(local, lowercase-domain)`. Returns nil
-    /// when the address has no `@`, has whitespace, or has an empty side.
+    /// when the address has no `@`, has whitespace, an empty local part, or a
+    /// domain that is not a plain ASCII hostname (so `a@b.com@evil.com`,
+    /// ports, paths and userinfo can never steer the request elsewhere).
+    /// Internationalised domains must be given in punycode.
     static func parseEmail(_ email: String) -> (String, String)? {
         let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.contains(where: { $0.isWhitespace || $0 == "<" || $0 == ">" }),
               let atIndex = trimmed.firstIndex(of: "@") else { return nil }
         let local = String(trimmed[..<atIndex])
-        let domain = String(trimmed[trimmed.index(after: atIndex)...]).lowercased()
-        guard !local.isEmpty, !domain.isEmpty, domain.contains(".") else { return nil }
+        let domain = asciiLowercased(String(trimmed[trimmed.index(after: atIndex)...]))
+        guard !local.isEmpty, isValidHostname(domain) else { return nil }
         return (local, domain)
     }
+
+    /// Dotted ASCII hostname: at least two labels of letters/digits/hyphens,
+    /// no leading or trailing hyphen, labels <= 63 and total <= 253 bytes.
+    static func isValidHostname(_ host: String) -> Bool {
+        guard host.utf8.count <= 253 else { return false }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2 else { return false }
+        return labels.allSatisfy { label in
+            !label.isEmpty && label.utf8.count <= 63
+                && label.first != "-" && label.last != "-"
+                && label.utf8.allSatisfy { ($0 >= 0x61 && $0 <= 0x7A) || ($0 >= 0x30 && $0 <= 0x39) || $0 == 0x2D }
+        }
+    }
+
+    /// Lowercases A-Z only. WKD hashes the local part with ASCII-only
+    /// lowercasing; Unicode-aware `lowercased()` would diverge for non-ASCII.
+    static func asciiLowercased(_ s: String) -> String {
+        String(bytes: s.utf8.map { $0 >= 0x41 && $0 <= 0x5A ? $0 + 0x20 : $0 }, encoding: .utf8) ?? s
+    }
+
+    /// Strict percent-encoding for a single URL path segment or query value:
+    /// only unreserved characters pass, so `/ ? # & = + @ %` are all encoded.
+    static func percentEncode(_ s: String) -> String {
+        s.addingPercentEncoding(withAllowedCharacters: unreserved) ?? ""
+    }
+
+    private static let unreserved = CharacterSet(
+        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~",
+    )
 
     static func sha1(_ data: Data) -> Data {
         var digest = [UInt8](repeating: 0, count: Int(CC_SHA1_DIGEST_LENGTH))
@@ -151,12 +192,13 @@ enum WKDClient {
 extension URLSession {
     /// Ephemeral session with strict ATS for WKD lookups. We cannot pin
     /// certificates because the WKD universe is the open web — pinning would
-    /// only help if every domain shared a CA, which they don't.
+    /// only help if every domain shared a CA, which they don't. Redirects are
+    /// followed only within the same host over https.
     static func makeWKDSession() -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 30
         config.tlsMinimumSupportedProtocolVersion = .TLSv12
-        return URLSession(configuration: config)
+        return URLSession(configuration: config, delegate: SameHostRedirectDelegate(), delegateQueue: nil)
     }
 }

@@ -103,4 +103,31 @@ struct KeyserverRefreshServiceTests {
             _ = try await service.refresh(fingerprint: expectedFingerprint())
         }
     }
+
+    @Test
+    func `a blob with an extra key is refused even if the first matches`() async {
+        let fp = expectedFingerprint()
+        let fetcher = StubFetcher()
+        fetcher.stub = .success(.found(Data("armored".utf8)))
+        let importer = StubImporter()
+        importer.previewResult = .success([
+            GPGKeyInfo(fingerprint: fp, userIDs: [], capabilities: ""),
+            GPGKeyInfo(fingerprint: String(repeating: "B", count: 40), userIDs: [], capabilities: ""),
+        ])
+        let service = KeyserverRefreshService(fetcher: fetcher, importer: importer)
+        await #expect(throws: KeyserverRefreshError.self) {
+            _ = try await service.refresh(fingerprint: fp)
+        }
+        #expect(importer.importCalled == false)
+    }
+
+    @Test
+    func `a malformed fingerprint is rejected before any network call`() async {
+        let service = KeyserverRefreshService(fetcher: StubFetcher(), importer: StubImporter())
+        for bad in ["", "../x", String(repeating: "G", count: 40), String(repeating: "A", count: 39)] {
+            await #expect(throws: KeyserverRefreshError.invalidFingerprint) {
+                _ = try await service.refresh(fingerprint: bad)
+            }
+        }
+    }
 }

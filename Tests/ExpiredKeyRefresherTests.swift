@@ -84,6 +84,26 @@ struct ExpiredKeyRefresherTests {
     }
 
     @Test
+    func `Cancelled rows revert to idle and never stay fetching or failed`() async {
+        let importer = SlowStubImporter()
+        importer.delayNanos = 200_000_000
+        let service = KeyserverRefreshService(fetcher: StubFetcher(), importer: importer)
+        let refresher = ExpiredKeyRefresher(service: service, maxConcurrent: 2)
+        var finished = false
+        refresher.onFinished = { finished = true }
+        refresher.start(keys: makeKeys(count: 10))
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        refresher.cancel()
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        for state in refresher.rowState.values {
+            if case .fetching = state { Issue.record("row left fetching") }
+            if case .failed = state { Issue.record("row marked failed") }
+        }
+        #expect(finished)
+        #expect(refresher.isRunning == false)
+    }
+
+    @Test
     func `Row states transition idle -> fetching -> updated`() async {
         let importer = SlowStubImporter()
         let service = KeyserverRefreshService(

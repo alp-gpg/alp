@@ -14,7 +14,7 @@ struct PublishKeySheet: View {
     private enum Phase: Equatable {
         case idle
         case uploading
-        case completed(KeyserverUploader.UploadResult)
+        case completed(KeyserverUploader.UploadResult, verificationRequested: Bool)
     }
 
     var body: some View {
@@ -29,8 +29,8 @@ struct PublishKeySheet: View {
             switch phase {
             case .idle, .uploading:
                 explainerSection
-            case let .completed(result):
-                statusSection(result: result)
+            case let .completed(result, verificationRequested):
+                statusSection(result: result, verificationRequested: verificationRequested)
             }
 
             if let errorMessage {
@@ -96,15 +96,20 @@ struct PublishKeySheet: View {
         }
     }
 
-    private func statusSection(result: KeyserverUploader.UploadResult) -> some View {
+    private func statusSection(result: KeyserverUploader.UploadResult, verificationRequested: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Label("Upload accepted", systemImage: "checkmark.seal.fill")
                 .foregroundStyle(.green)
                 .font(.callout.weight(.semibold))
-            Text("Verification mail has been sent to each address. Click the link inside to publish that UID.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(
+                verificationRequested
+                    ? "Verification mail has been requested for each address. Click the link inside to publish that UID."
+                    :
+                    "No verification mail was requested because this key has no email addresses, so it will not be searchable by email.",
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
 
             ForEach(result.addressStatus.sorted(by: { $0.key < $1.key }), id: \.key) { entry in
                 HStack {
@@ -155,7 +160,7 @@ struct PublishKeySheet: View {
                     token: result.token, addresses: addresses,
                 )
             }
-            phase = .completed(result)
+            phase = .completed(result, verificationRequested: !addresses.isEmpty)
         } catch {
             errorMessage = error.localizedDescription
             phase = .idle

@@ -48,7 +48,7 @@ enum Assuan {
         out.reserveCapacity(s.count)
         for scalar in s.unicodeScalars {
             switch scalar.value {
-            case 0x25, 0x0A, 0x0D: // % LF CR
+            case 0x00, 0x25, 0x0A, 0x0D: // NUL % LF CR
                 out.append(String(format: "%%%02X", scalar.value))
             default:
                 out.unicodeScalars.append(scalar)
@@ -65,7 +65,7 @@ enum Assuan {
         out.reserveCapacity(s.count + 16)
         for scalar in s.unicodeScalars {
             switch scalar.value {
-            case 0x25, 0x0A, 0x0D: // % LF CR
+            case 0x00, 0x25, 0x0A, 0x0D: // NUL % LF CR
                 let hex = String(format: "%%%02X", scalar.value)
                 out.append(contentsOf: hex.utf8)
             default:
@@ -74,6 +74,112 @@ enum Assuan {
         }
         return out
     }
+
+    /// Assuan lines are limited to 1000 bytes including the LF. Keep each
+    /// `D ` line well under that.
+    static let maxDataPayload = 900
+
+    /// Split `s` into complete `D <payload>\n` lines, each within the Assuan
+    /// line limit. Escapes are never split across lines; gpg-agent
+    /// concatenates the payloads. The caller should zero the returned buffers
+    /// after writing when `s` is secret.
+    static func dataLines(for s: String) -> [[UInt8]] {
+        var lines: [[UInt8]] = []
+        var current: [UInt8] = []
+        func flush() {
+            guard !current.isEmpty else { return }
+            lines.append(Array("D ".utf8) + current + [0x0A])
+            current.removeAll(keepingCapacity: true)
+        }
+        for scalar in s.unicodeScalars {
+            let piece = encodeToBytes(String(scalar))
+            if current.count + piece.count > maxDataPayload {
+                flush()
+            }
+            current.append(contentsOf: piece)
+        }
+        flush()
+        return lines.isEmpty ? [Array("D \n".utf8)] : lines
+    }
+}
+
+// MARK: – Input framing
+
+/// Splits stdin bytes into Assuan lines. Bounded (a peer cannot make us buffer
+/// without limit) and lenient: bytes that are not valid UTF-8 are replaced
+/// rather than ending the session.
+struct AssuanLineReader {
+    enum Line: Equatable {
+        case text(String)
+        case tooLong
+    }
+
+    /// Assuan caps lines at 1000 bytes; allow some slack.
+    static let maxLineBytes = 2048
+
+    private var buffer = Data()
+    private var discarding = false
+
+    mutating func append(_ chunk: Data) {
+        buffer.append(chunk)
+    }
+
+    private static func lenient(_ bytes: Data) -> String {
+        String(bytes: bytes, encoding: .utf8) ?? String(bytes: bytes, encoding: .isoLatin1) ?? ""
+    }
+
+    /// The next complete line, or nil when more input is needed.
+    mutating func next() -> Line? {
+        guard let nl = buffer.firstIndex(of: 0x0A) else {
+            if buffer.count > Self.maxLineBytes {
+                buffer.removeAll()
+                discarding = true
+            }
+            return nil
+        }
+        var line = buffer.subdata(in: buffer.startIndex ..< nl)
+        buffer.removeSubrange(buffer.startIndex ... nl)
+        if discarding || line.count > Self.maxLineBytes {
+            discarding = false
+            return .tooLong
+        }
+        if line.last == 0x0D {
+            line.removeLast()
+        }
+        return .text(Self.lenient(line))
+    }
+
+    /// Any final line that arrived without a terminating LF, at EOF.
+    mutating func finish() -> Line? {
+        defer { buffer.removeAll(); discarding = false }
+        if discarding { return .tooLong }
+        guard !buffer.isEmpty else { return nil }
+        return .text(Self.lenient(buffer))
+    }
+}
+
+// MARK: – Display text
+
+/// Text from SETDESC and friends can carry attacker-controlled data (a UID on
+/// the key being unlocked). Drop control characters (keeping LF when allowed)
+/// and bidi/format controls that can disguise text, and cap the length.
+func sanitizeDisplayText(_ s: String, maxLength: Int, allowNewlines: Bool = false) -> String {
+    var out = String.UnicodeScalarView()
+    for scalar in s.unicodeScalars {
+        if scalar == "\n" {
+            if allowNewlines { out.append(scalar) }
+            continue
+        }
+        switch scalar.properties.generalCategory {
+        case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .surrogate:
+            continue
+        default:
+            out.append(scalar)
+        }
+    }
+    let text = String(out)
+    guard text.count > maxLength else { return text }
+    return String(text.prefix(maxLength - 1)) + "…"
 }
 
 // MARK: – State
@@ -109,24 +215,27 @@ func stripUnderscoreAccelerator(_ s: String) -> String {
 func applySetCommand(_ command: String, argument: String, state: inout PinentryState) {
     switch command {
     case "SETTITLE":
-        state.title = argument.isEmpty ? "Alp" : argument
+        let title = sanitizeDisplayText(argument, maxLength: 100)
+        state.title = title.isEmpty ? "Alp" : title
     case "SETDESC":
-        state.description = argument
+        state.description = sanitizeDisplayText(argument, maxLength: 1500, allowNewlines: true)
     case "SETPROMPT":
-        state.prompt = argument
+        state.prompt = sanitizeDisplayText(argument, maxLength: 100)
     case "SETERROR":
-        state.error = argument
+        state.error = sanitizeDisplayText(argument, maxLength: 500, allowNewlines: true)
     case "SETOK":
-        state.okLabel = stripUnderscoreAccelerator(argument)
+        state.okLabel = sanitizeDisplayText(stripUnderscoreAccelerator(argument), maxLength: 40)
     case "SETCANCEL":
-        state.cancelLabel = stripUnderscoreAccelerator(argument)
+        state.cancelLabel = sanitizeDisplayText(stripUnderscoreAccelerator(argument), maxLength: 40)
     case "SETREPEAT":
         // gpg-agent uses an empty argument or a localized label like
         // "_Re-enter:". Default to "Confirm:" when blank so users see
         // a meaningful placeholder either way.
-        state.repeatPrompt = argument.isEmpty ? "Confirm:" : argument
+        let label = sanitizeDisplayText(argument, maxLength: 100)
+        state.repeatPrompt = label.isEmpty ? "Confirm:" : label
     case "SETREPEATERROR":
-        state.repeatError = argument.isEmpty ? nil : argument
+        let message = sanitizeDisplayText(argument, maxLength: 300)
+        state.repeatError = message.isEmpty ? nil : message
     default:
         // SETNOTOK, SETKEYINFO, SETQUALITYBAR, SETQUALITYBAR_TT,
         // SETGENPIN, SETGENPIN_TT, SETTIMEOUT — we don't render quality

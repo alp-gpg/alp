@@ -20,6 +20,10 @@ final class ExpiredKeyRefresher {
     private let maxConcurrent: Int
     private var currentTask: Task<Void, Never>?
 
+    /// Called on the main actor when a run ends (finished or cancelled), so
+    /// the owner can reload its key list.
+    var onFinished: (() -> Void)?
+
     init(service: KeyserverRefreshService = KeyserverRefreshService(),
          maxConcurrent: Int = 4)
     {
@@ -36,7 +40,10 @@ final class ExpiredKeyRefresher {
         currentTask = Task { [weak self] in
             guard let self else { return }
             await run(keys: keys)
-            await MainActor.run { self.isRunning = false }
+            await MainActor.run {
+                self.isRunning = false
+                self.onFinished?()
+            }
         }
     }
 
@@ -56,7 +63,7 @@ final class ExpiredKeyRefresher {
             var iterator = keys.makeIterator()
             @discardableResult
             func addNext() -> Bool {
-                guard let key = iterator.next() else { return false }
+                guard !Task.isCancelled, let key = iterator.next() else { return false }
                 let service = self.service
                 let fp = key.fingerprint
                 group.addTask { [weak self] in
@@ -64,7 +71,6 @@ final class ExpiredKeyRefresher {
                     await MainActor.run { self?.rowState[fp] = .fetching }
                     do {
                         let outcome = try await service.refresh(fingerprint: fp)
-                        guard !Task.isCancelled else { return }
                         await MainActor.run { [outcome] in
                             switch outcome {
                             case .updated: self?.rowState[fp] = .updated
@@ -73,6 +79,11 @@ final class ExpiredKeyRefresher {
                             }
                         }
                     } catch {
+                        // Cancelled mid-flight: not a failure, just not done.
+                        if Task.isCancelled {
+                            await MainActor.run { self?.rowState[fp] = .idle }
+                            return
+                        }
                         let message = (error as? LocalizedError)?.errorDescription
                             ?? String(describing: error)
                         await MainActor.run { self?.rowState[fp] = .failed(message) }

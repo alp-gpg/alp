@@ -162,3 +162,82 @@ struct AssuanSetCommandTests {
         #expect(state.error == "Bad passphrase")
     }
 }
+
+@Suite("Assuan framing and hardening")
+struct AssuanHardeningTests {
+    @Test
+    func `encodes NUL`() {
+        #expect(Assuan.encode("a\0b") == "a%00b")
+        #expect(Assuan.encodeToBytes("a\0b") == Array("a%00b".utf8))
+    }
+
+    @Test
+    func `splits long data into lines within the Assuan limit without breaking escapes`() {
+        let secret = String(repeating: "é%", count: 2000)
+        let lines = Assuan.dataLines(for: secret)
+        #expect(lines.count > 1)
+        for line in lines {
+            #expect(line.count <= 1000)
+            #expect(line.starts(with: Array("D ".utf8)) && line.last == 0x0A)
+        }
+        let payload = lines.flatMap { $0.dropFirst(2).dropLast() }
+        #expect(Assuan.decode(String(bytes: payload, encoding: .utf8) ?? "") == secret)
+    }
+
+    @Test
+    func `an empty secret still produces one D line`() {
+        #expect(Assuan.dataLines(for: "") == [Array("D \n".utf8)])
+    }
+
+    @Test
+    func `line reader handles several lines per chunk and CRLF`() {
+        var reader = AssuanLineReader()
+        reader.append(Data("NOP\r\nGETINFO pid\nBY".utf8))
+        #expect(reader.next() == .text("NOP"))
+        #expect(reader.next() == .text("GETINFO pid"))
+        #expect(reader.next() == nil)
+        reader.append(Data("E\n".utf8))
+        #expect(reader.next() == .text("BYE"))
+        #expect(reader.finish() == nil)
+    }
+
+    @Test
+    func `invalid UTF-8 does not end the session`() {
+        var reader = AssuanLineReader()
+        reader.append(Data([0x4F, 0x50, 0x54, 0xFF, 0xFE, 0x0A]) + Data("NOP\n".utf8))
+        guard case let .text(first)? = reader.next() else {
+            Issue.record("expected a text line")
+            return
+        }
+        #expect(first.hasPrefix("OPT"))
+        #expect(reader.next() == .text("NOP"))
+    }
+
+    @Test
+    func `an over-long line is dropped and the next line still parses`() {
+        var reader = AssuanLineReader()
+        reader.append(Data(repeating: 0x41, count: AssuanLineReader.maxLineBytes + 10))
+        #expect(reader.next() == nil) // buffer dropped, still waiting for the LF
+        reader.append(Data(repeating: 0x41, count: 50) + Data("\nNOP\n".utf8))
+        #expect(reader.next() == .tooLong)
+        #expect(reader.next() == .text("NOP"))
+    }
+
+    @Test
+    func `sanitizer strips control and bidi characters and caps length`() {
+        #expect(sanitizeDisplayText("a\u{1B}[2Jb\u{202E}c\0d", maxLength: 100) == "a[2Jbcd")
+        #expect(sanitizeDisplayText("one\ntwo", maxLength: 100) == "onetwo")
+        #expect(sanitizeDisplayText("one\ntwo", maxLength: 100, allowNewlines: true) == "one\ntwo")
+        let capped = sanitizeDisplayText(String(repeating: "x", count: 500), maxLength: 50)
+        #expect(capped.count == 50 && capped.hasSuffix("…"))
+    }
+
+    @Test
+    func `SET commands sanitize what they store`() {
+        var state = PinentryState()
+        applySetCommand("SETDESC", argument: "Unlock \u{202E}evil\u{07}", state: &state)
+        #expect(state.description == "Unlock evil")
+        applySetCommand("SETTITLE", argument: "\u{07}", state: &state)
+        #expect(state.title == "Alp")
+    }
+}

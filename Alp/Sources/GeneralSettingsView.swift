@@ -34,7 +34,7 @@ struct GeneralSettingsView: View {
             if vm.pinningDegraded {
                 Section {
                     Label(
-                        "Keyserver certificate pinning could not be verified. Key lookups are still encrypted (TLS) but the expected certificate has changed. Update Alp when a new version is available.",
+                        "Keyserver certificate pinning could not be verified. With strict pinning on, lookups to keys.openpgp.org are blocked; otherwise they fall back to standard TLS. The certificate has changed, or a proxy is intercepting the connection. Update Alp when a new version is available.",
                         systemImage: "exclamationmark.shield",
                     )
                     .foregroundStyle(.orange)
@@ -47,7 +47,7 @@ struct GeneralSettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Strict certificate pinning")
                         Text(
-                            "Block keyserver connections when the pinned certificate does not match. Recommended for high-risk environments; may break key lookups if the pinned certificate rotates before Alp is updated.",
+                            "Block keys.openpgp.org connections, and stop Find Key from trying other sources, when the pinned certificate does not match. On by default. Turn it off if you are behind a TLS-inspecting proxy, or if lookups fail after the pinned certificate rotates before Alp is updated.",
                         )
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -288,7 +288,7 @@ struct GeneralSettingsView: View {
     }
 
     @AppStorage(KeyserverSession.strictPinningDefaultsKey, store: UserDefaults(suiteName: BuildConfig.appGroup))
-    private var strictKeyserverPinning = false
+    private var strictKeyserverPinning = true
 
     /// Opt-in for the notification-only updater's background checks.
     @AppStorage("AlpAutomaticUpdateChecks") private var automaticUpdateChecks = false

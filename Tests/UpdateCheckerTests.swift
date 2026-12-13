@@ -154,4 +154,46 @@ struct UpdateCheckerTests {
             return
         }
     }
+
+    @Test
+    func `isAllowedDownloadURL pins exact hosts and project paths`() {
+        #expect(!UpdateChecker.isAllowedDownloadURL("https://github.com/evil/repo/releases/download/v1/x.dmg"))
+        #expect(!UpdateChecker.isAllowedDownloadURL("https://evil.github.io/alp/"))
+        #expect(!UpdateChecker.isAllowedDownloadURL("https://alp-gpg.github.io/other/"))
+        #expect(!UpdateChecker.isAllowedDownloadURL("https://api.github.com/alp-gpg/alp/x"))
+        #expect(!UpdateChecker.isAllowedDownloadURL("https://github.com:8443/alp-gpg/alp/x"))
+        #expect(!UpdateChecker.isAllowedDownloadURL("https://github.com@evil.com/alp-gpg/alp/x"))
+    }
+
+    private func expiring(_ expires: String) -> Data {
+        Data(#"{"version":"1.2.0","minOS":"26.0","url":"https://github.com/alp-gpg/alp/releases/download/v1.2.0/Alp-1.2.0.dmg","sha256":"abc","notes":"hi","expires":"\#(expires)"}"#
+            .utf8)
+    }
+
+    @Test
+    func `evaluate rejects an expired manifest and accepts a fresh one`() {
+        let os = OperatingSystemVersion(majorVersion: 26, minorVersion: 1, patchVersion: 0)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let expired = expiring("2020-01-01T00:00:00Z")
+        let se = signed(expired)
+        let vmE = checker(version: "1.1.0", os: os, pubKey: se.pubB64)
+        guard case .failed = vmE.evaluate(manifest: expired, signatureBase64: se.sig, now: now) else {
+            Issue.record("Expected failed for expired manifest")
+            return
+        }
+        let fresh = expiring("2099-01-01T00:00:00Z")
+        let sf = signed(fresh)
+        let vmF = checker(version: "1.1.0", os: os, pubKey: sf.pubB64)
+        guard case .updateAvailable = vmF.evaluate(manifest: fresh, signatureBase64: sf.sig, now: now) else {
+            Issue.record("Expected updateAvailable for unexpired manifest")
+            return
+        }
+        let junk = expiring("tomorrow")
+        let sj = signed(junk)
+        let vmJ = checker(version: "1.1.0", os: os, pubKey: sj.pubB64)
+        guard case .failed = vmJ.evaluate(manifest: junk, signatureBase64: sj.sig, now: now) else {
+            Issue.record("Expected failed for unparseable expires")
+            return
+        }
+    }
 }

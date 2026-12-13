@@ -28,6 +28,10 @@ final class UpdateChecker {
         let sha256: String
         /// Human-readable release notes.
         let notes: String
+        /// Optional ISO-8601 instant after which the signed manifest is stale.
+        /// Stops an attacker replaying an old (validly signed) feed to freeze
+        /// users on a release. Manifests without it never expire.
+        var expires: String?
     }
 
     enum CheckResult: Equatable {
@@ -125,7 +129,7 @@ final class UpdateChecker {
     /// without networking: verify the signature, decode, reject downgrades and
     /// replays (only a strictly-newer version is offered), and reject releases
     /// that need a newer macOS than the user runs.
-    func evaluate(manifest: Data, signatureBase64: String) -> CheckResult {
+    func evaluate(manifest: Data, signatureBase64: String, now: Date = Date()) -> CheckResult {
         guard Self.verify(manifest: manifest, signatureBase64: signatureBase64, publicKeyBase64: publicKeyBase64) else {
             return .failed("Update signature could not be verified.")
         }
@@ -134,6 +138,14 @@ final class UpdateChecker {
         }
         guard Self.isAllowedDownloadURL(release.url) else {
             return .failed("Update manifest points at an unexpected download URL.")
+        }
+        if let expires = release.expires {
+            guard let deadline = ISO8601DateFormatter().date(from: expires) else {
+                return .failed("Update manifest was malformed.")
+            }
+            guard now < deadline else {
+                return .failed("Update manifest has expired.")
+            }
         }
         guard Self.isVersion(release.version, newerThan: currentVersion) else {
             return .upToDate
@@ -145,20 +157,26 @@ final class UpdateChecker {
     }
 
     /// Defense-in-depth: even with a valid Ed25519 signature, constrain the
-    /// download URL to HTTPS on the official hosts. A compromised signing key
-    /// could otherwise redirect to a phishing page.
+    /// download URL to HTTPS on this project's exact locations. A compromised
+    /// signing key could otherwise point users at any github.io/github.com page.
     static func isAllowedDownloadURL(_ urlString: String) -> Bool {
         guard let url = URL(string: urlString),
               url.scheme == "https",
+              url.user == nil, url.password == nil, url.port == nil,
               let host = url.host?.lowercased()
         else { return false }
-        return host == "github.com"
-            || host == "alp-gpg.github.io"
-            || host.hasSuffix(".github.com")
-            || host.hasSuffix(".github.io")
+        let path = url.path
+        switch host {
+        case "github.com": return path.hasPrefix("/alp-gpg/alp/")
+        case "alp-gpg.github.io": return path == "/alp" || path.hasPrefix("/alp/")
+        default: return false
+        }
     }
 
     // MARK: – Network
+
+    static let maxManifestBytes = 64 * 1024
+    static let maxSignatureBytes = 1024
 
     /// Fetch `release.json` + `release.json.sig` and evaluate. `manual` flags a
     /// user-triggered check so the UI can confirm "up to date".
@@ -169,8 +187,8 @@ final class UpdateChecker {
         defer { isChecking = false }
         let sigURL = feedURL.appendingPathExtension("sig")
         do {
-            let (manifest, _) = try await session.data(from: feedURL)
-            let (sigBytes, _) = try await session.data(from: sigURL)
+            let (manifest, _) = try await session.boundedData(from: feedURL, maxBytes: Self.maxManifestBytes)
+            let (sigBytes, _) = try await session.boundedData(from: sigURL, maxBytes: Self.maxSignatureBytes)
             let signature = String(bytes: sigBytes, encoding: .utf8) ?? ""
             let result = evaluate(manifest: manifest, signatureBase64: signature)
             if case let .updateAvailable(release) = result, skippedVersion == release.version {
@@ -179,7 +197,7 @@ final class UpdateChecker {
                 latestResult = result
             }
         } catch {
-            log.error("Update check failed: \(error.localizedDescription, privacy: .public)")
+            log.error("Update check failed: \(error.localizedDescription)")
             latestResult = .failed("Couldn't reach the update server.")
         }
     }

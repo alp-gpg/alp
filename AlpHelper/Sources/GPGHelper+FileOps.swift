@@ -10,6 +10,15 @@ extension GPGHelper {
     /// and a trailing `<in>` argument, so memory use is independent of
     /// file size. Returns the signer info parsed from `--status-fd 2`
     /// (nil when the ciphertext was unsigned).
+    /// Output cap for file decrypt: large enough for any real file (64× the
+    /// ciphertext, at least 1 GiB) but stops a compression bomb from filling
+    /// the disk.
+    static func maxFileDecryptOutput(inputPath: String) -> UInt64 {
+        let inputSize = (try? FileManager.default.attributesOfItem(atPath: inputPath)[.size] as? UInt64) ?? 0
+        let (scaled, overflow) = inputSize.multipliedReportingOverflow(by: 64)
+        return max(1 << 30, overflow ? .max : scaled)
+    }
+
     func _decryptFile(
         inputPath: String,
         outputPath: String,
@@ -23,6 +32,7 @@ extension GPGHelper {
         let args = [
             "--yes", "--status-fd", "2",
             "--decrypt",
+            "--max-output", String(Self.maxFileDecryptOutput(inputPath: inputPath)),
             "--output", tmpPath,
             "--", inputPath,
         ]

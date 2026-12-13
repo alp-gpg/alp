@@ -375,6 +375,15 @@ struct GPGHelperEditKeyValidationTests {
     }
 
     @Test
+    func `file decrypt cap scales with the ciphertext but never drops below 1 GiB`() throws {
+        #expect(GPGHelper.maxFileDecryptOutput(inputPath: "/nonexistent") == 1 << 30)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data(count: 32 << 20).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        #expect(GPGHelper.maxFileDecryptOutput(inputPath: url.path) == 64 * (32 << 20))
+    }
+
+    @Test
     func `editKeyUIDIndex counts photo IDs like gpg does`() {
         let fpr = "ABCDEF0123456789ABCDEF0123456789ABCDEF01"
         let listing = """

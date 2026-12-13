@@ -119,8 +119,8 @@ struct GenerateKeySheet: View {
         let trimmedComment = comment.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             let fingerprint = try await HelperXPCClient.shared.generatePrimaryKey(
-                name: name,
-                email: email,
+                name: name.trimmingCharacters(in: .whitespaces),
+                email: email.trimmingCharacters(in: .whitespaces),
                 comment: trimmedComment.isEmpty ? nil : trimmedComment,
                 expiryDays: expirySelection.days,
             )
@@ -132,6 +132,8 @@ struct GenerateKeySheet: View {
             dismiss()
         } catch {
             errorMessage = error.localizedDescription
+            // A timed-out call may still have created the key; show reality.
+            if case .xpcUnavailable = error as? GPGError { await vm.refreshKeys() }
         }
     }
 }

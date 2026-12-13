@@ -361,14 +361,19 @@ struct KeySettingsView: View {
             Button("Cancel", role: .cancel) {}
         } message: { request in
             Text(request.secretOnly
-                ? "Removes the secret half of \(request.key.displayName). The public key stays in the keyring. This cannot be undone."
+                ? "Removes the secret half of \(request.key.displayName) (\(request.key.fingerprint)). The public key stays in the keyring. This cannot be undone."
                 :
-                "Removes both the secret and public halves of \(request.key.displayName) from the local keyring. This cannot be undone.")
+                "Removes both the secret and public halves of \(request.key.displayName) (\(request.key.fingerprint)) from the local keyring. This cannot be undone.")
         }
         .alert("Operation failed", isPresented: actionErrorBinding) {
             Button("OK", role: .cancel) { actionError = nil }
         } message: {
             Text(actionError ?? "")
+        }
+        .onChange(of: vm.expiredRefresher.isRunning) { _, running in
+            // A finished (or cancelled) batch refresh imported keys behind
+            // the view model's back; reload so rows reflect the keyring.
+            if !running { Task { await vm.refreshKeys() } }
         }
         .navigationTitle("Keys")
         .searchable(text: $searchQuery, placement: .toolbar, prompt: "Search keys")
@@ -550,6 +555,13 @@ struct KeySettingsView: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task {
             await runHelperAction("Import key") {
+                // Reject before reading the whole file on the main actor; the
+                // helper refuses larger payloads anyway (its maxPayloadSize).
+                let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                guard size <= 50 * 1024 * 1024 else {
+                    actionError = "Import key failed: the file is larger than 50 MB."
+                    return
+                }
                 let data = try Data(contentsOf: url)
                 _ = try await HelperXPCClient.shared.importKey(data)
                 await vm.refreshKeys()
@@ -719,6 +731,11 @@ struct KeySettingsView: View {
             try await work()
         } catch {
             actionError = "\(label) failed: \(error.localizedDescription)"
+            // A timed-out / dropped call may still have changed the keyring;
+            // reload so the list shows what actually happened.
+            if case .xpcUnavailable = error as? GPGError {
+                await vm.refreshKeys()
+            }
         }
     }
 
@@ -742,21 +759,26 @@ struct KeySettingsView: View {
         panel.nameFieldStringValue = filename
         panel.allowedContentTypes = [UTType(filenameExtension: "asc")].compactMap(\.self)
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        // Secret material: create a 0600 temp file next to the destination,
+        // then move it into place. The bytes are never on disk with umask
+        // permissions, and a failure never touches a file the user chose to
+        // overwrite.
+        let fm = FileManager.default
+        let tmp = url.deletingLastPathComponent()
+            .appendingPathComponent(".alp-export-\(UUID().uuidString)")
+        guard fm.createFile(atPath: tmp.path, contents: armored, attributes: [.posixPermissions: 0o600]) else {
+            try? fm.removeItem(at: tmp)
+            actionError = "Could not write exported key to \(url.deletingLastPathComponent().path)."
+            return
+        }
         do {
-            // 0600: secret-key material, backup bundles, and revocation certs
-            // are owner-only. Atomic write then explicit chmod — String.write
-            // does not guarantee the umask doesn't leave these group/world
-            // readable on a misconfigured machine.
-            try armored.write(to: url, options: [.atomic])
-            try FileManager.default.setAttributes(
-                [.posixPermissions: 0o600], ofItemAtPath: url.path,
-            )
+            if fm.fileExists(atPath: url.path) {
+                _ = try fm.replaceItemAt(url, withItemAt: tmp)
+            } else {
+                try fm.moveItem(at: tmp, to: url)
+            }
         } catch {
-            // If the write landed but the chmod failed, the file is sitting at
-            // umask permissions with secret-key material in it. Remove it so a
-            // "could not write" error never leaves group/world-readable secrets
-            // behind.
-            try? FileManager.default.removeItem(at: url)
+            try? fm.removeItem(at: tmp)
             actionError = "Could not write exported key: \(error.localizedDescription)"
         }
     }
@@ -805,6 +827,10 @@ private struct CertifyKeySheet: View {
             Text(key.displayName)
                 .font(.callout)
                 .foregroundStyle(.secondary)
+            Text(key.fingerprint)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
 
             Form {
                 Picker("Sign with", selection: $signerFingerprint) {
@@ -902,6 +928,10 @@ private struct SetExpirySheet: View {
             Text(key.displayName)
                 .font(.callout)
                 .foregroundStyle(.secondary)
+            Text(key.fingerprint)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
 
             Picker("New expiry", selection: $selection) {
                 ForEach(ExpiryOption.allCases) { option in
@@ -980,6 +1010,10 @@ private struct RevokeKeySheet: View {
             Text(key.displayName)
                 .font(.callout)
                 .foregroundStyle(.secondary)
+            Text(key.fingerprint)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
 
             Picker("Reason", selection: $reason) {
                 ForEach(RevocationReason.allCases) { r in

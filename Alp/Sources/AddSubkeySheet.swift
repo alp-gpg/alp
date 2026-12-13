@@ -135,6 +135,8 @@ struct AddSubkeySheet: View {
             dismiss()
         } catch {
             errorMessage = error.localizedDescription
+            // A timed-out call may still have applied; let the caller reload.
+            if case .xpcUnavailable = error as? GPGError { await onAdded() }
         }
     }
 }

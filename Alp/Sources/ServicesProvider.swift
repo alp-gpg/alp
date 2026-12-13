@@ -36,11 +36,11 @@ final class ServicesProvider: NSObject {
     // error pointer surfaces a small system alert; otherwise the result
     // overwrites the original selection.
 
-    /// `nonisolated` is load-bearing: AppKit invokes Services methods on the
-    /// main thread, and `runService`/`blockingAwait` below block the calling
-    /// thread on a semaphore. Without `nonisolated` these inherit the type's
-    /// @MainActor isolation and freeze the UI for the whole helper round-trip
-    /// (the file-service methods are nonisolated for the same reason).
+    /// `nonisolated` is load-bearing: without it these inherit the type's
+    /// @MainActor isolation and `blockingAwait` would deadlock the actor.
+    /// AppKit does invoke Services methods on the main thread, so
+    /// `blockingAwait` keeps the main run loop spinning while it waits (the
+    /// UI, including pinentry-triggered alerts, stays responsive).
     @objc nonisolated func decryptSelection(
         _ pboard: NSPasteboard,
         userData _: String?,
@@ -51,8 +51,15 @@ final class ServicesProvider: NSObject {
             errorOut: error,
             label: "Decrypt",
         ) { data in
-            let (plain, _, _) = try await HelperXPCClient.shared.decrypt(data)
-            return plain
+            let (plain, signer, name) = try await HelperXPCClient.shared.decrypt(data)
+            // The selection is replaced by plaintext, so tell the user
+            // separately whether (and by whom) it was signed.
+            let notice = if let signer {
+                "Signed by \(name ?? "unknown signer") (\(signer))."
+            } else {
+                "No valid signature: the message was unsigned, or the signature could not be verified."
+            }
+            return (plain, notice)
         }
     }
 
@@ -69,26 +76,45 @@ final class ServicesProvider: NSObject {
             error.pointee = "Alp: no text selected" as NSString
             return
         }
-        let inputData = Data(text.utf8)
+        // A clearsigned block is the only thing gpg may be asked to vouch for:
+        // any text outside the armor would otherwise be shown as "verified".
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.isSingleClearsignBlock(trimmed) else {
+            error.pointee = ("Alp Verify: the selection must be exactly one clearsigned block "
+                + "(-----BEGIN PGP SIGNED MESSAGE----- to -----END PGP SIGNATURE-----), "
+                + "with no other text.") as NSString
+            return
+        }
+        let inputData = Data(trimmed.utf8)
         let result: Result<(Bool, String?, String?), Error> = blockingAwait {
             do { return try await .success(HelperXPCClient.shared.verify(inputData)) }
             catch { return .failure(error) }
         }
         switch result {
         case let .success((valid, signer, name)):
-            let who = name ?? signer ?? "unknown signer"
+            let who = [name, signer.map { "(\($0))" }].compactMap(\.self).joined(separator: " ")
+            let label = who.isEmpty ? "unknown signer" : who
             Task { @MainActor in
                 self.presentAlert(
                     title: valid ? "Signature valid" : "Signature invalid",
                     message: valid
-                        ? "Signed by \(who)."
-                        : "The signature could not be verified — \(who).",
+                        ? "Signed by \(label)."
+                        : "The signature could not be verified — \(label).",
                 )
             }
         case let .failure(err):
-            log.error("Service Verify failed: \(err.localizedDescription, privacy: .public)")
+            log.error("Service Verify failed: \(String(describing: type(of: err)), privacy: .public)")
             error.pointee = "Alp Verify failed: \(err.localizedDescription)" as NSString
         }
+    }
+
+    /// True when `text` is exactly one clearsign block and nothing else.
+    nonisolated static func isSingleClearsignBlock(_ text: String) -> Bool {
+        let begin = "-----BEGIN PGP SIGNED MESSAGE-----"
+        let end = "-----END PGP SIGNATURE-----"
+        return text.hasPrefix(begin) && text.hasSuffix(end)
+            && text.components(separatedBy: begin).count == 2
+            && text.components(separatedBy: end).count == 2
     }
 
     // MARK: – File Services
@@ -228,12 +254,12 @@ final class ServicesProvider: NSObject {
             NSApp.activate(ignoringOtherApps: true)
             do {
                 let keys = try await HelperXPCClient.shared.listAllKeys()
-                // Field-12 capability letters: lowercase = primary itself,
-                // uppercase = at least one subkey advertises the cap.
-                // Either way the key is a valid encryption recipient.
+                // Field-12 capability letters: lowercase = the primary key's own
+                // capability, UPPERCASE = what the whole key can still do.
+                // Revoked / expired / disabled keys lose the uppercase 'E', so
+                // it is the "usable for encryption" flag.
                 let candidates = keys.filter { key in
-                    !key.fingerprint.isEmpty
-                        && key.capabilities.contains(where: { $0 == "e" || $0 == "E" })
+                    !key.fingerprint.isEmpty && key.capabilities.contains("E")
                 }
                 guard !candidates.isEmpty else {
                     presentAlert(
@@ -250,10 +276,21 @@ final class ServicesProvider: NSObject {
                     defaultName: "\(input.lastPathComponent).gpg",
                     relativeTo: input,
                 ) else { return }
+                // Honor "Encrypt to my own key" like the Mail extension does:
+                // the default signing key is the user's own key.
+                var recipients = choice.recipientFingerprints
+                let encryptToSelf = UserDefaults.standard
+                    .object(forKey: BuildConfig.DefaultsKey.encryptToSelf) as? Bool ?? true
+                if encryptToSelf,
+                   let own = UserDefaults.standard.string(forKey: "defaultSignerFingerprint"),
+                   !recipients.contains(own)
+                {
+                    recipients.append(own)
+                }
                 try await HelperXPCClient.shared.encryptFile(
                     inputPath: input.path,
                     outputPath: output.path,
-                    recipients: choice.recipientFingerprints,
+                    recipients: recipients,
                     signer: choice.signerFingerprint,
                 )
                 presentAlert(
@@ -328,7 +365,7 @@ final class ServicesProvider: NSObject {
         input pboard: NSPasteboard,
         errorOut: AutoreleasingUnsafeMutablePointer<NSString?>,
         label: String,
-        transform: @Sendable @escaping (Data) async throws -> Data,
+        transform: @Sendable @escaping (Data) async throws -> (Data, notice: String?),
     ) {
         guard let text = pboard.string(forType: .string), !text.isEmpty else {
             errorOut.pointee = "Alp: no text selected" as NSString
@@ -336,30 +373,37 @@ final class ServicesProvider: NSObject {
         }
         let inputData = Data(text.utf8)
 
-        let result: Result<Data, Error> = blockingAwait {
+        let result: Result<(Data, notice: String?), Error> = blockingAwait {
             do { return try await .success(transform(inputData)) }
             catch { return .failure(error) }
         }
 
         switch result {
-        case let .success(output):
+        case let .success((output, notice)):
             guard let outputString = String(data: output, encoding: .utf8) else {
                 errorOut.pointee = "Alp: \(label) result was not UTF-8 text" as NSString
                 return
             }
             pboard.clearContents()
             pboard.setString(outputString, forType: .string)
+            if let notice {
+                Task { @MainActor in self.presentAlert(title: "\(label) complete", message: notice) }
+            }
         case let .failure(error):
-            log.error("Service \(label, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+            log
+                .error(
+                    "Service \(label, privacy: .public) failed: \(String(describing: type(of: error)), privacy: .public)",
+                )
             errorOut.pointee = "Alp \(label) failed: \(error.localizedDescription)" as NSString
         }
     }
 }
 
 /// Bridges an async closure into the synchronous AppKit Services callback.
-/// `DispatchSemaphore` is the sanctioned pattern for this exact case: the
-/// caller's thread is not the main thread (AppKit dispatches Services on a
-/// dedicated queue) so blocking it does not freeze the UI.
+/// AppKit delivers Services on the main thread, so a plain semaphore wait
+/// would freeze the UI for the whole helper round-trip (pinentry can take
+/// minutes). On the main thread we pump the run loop until the work is done;
+/// elsewhere a semaphore is fine.
 private func blockingAwait<T: Sendable>(_ work: @Sendable @escaping () async -> T) -> T {
     let sema = DispatchSemaphore(value: 0)
     nonisolated(unsafe) var output: T?
@@ -367,7 +411,13 @@ private func blockingAwait<T: Sendable>(_ work: @Sendable @escaping () async -> 
         output = await work()
         sema.signal()
     }
-    sema.wait()
+    if Thread.isMainThread {
+        while sema.wait(timeout: .now()) == .timedOut {
+            RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05))
+        }
+    } else {
+        sema.wait()
+    }
     // swiftlint:disable:next force_unwrapping
     return output!
 }

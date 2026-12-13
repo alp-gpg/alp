@@ -67,6 +67,9 @@ final class SettingsViewModel {
     var keyserverStatus: [String: KeyserverStatus] = [:]
 
     var isLoadingKeys = false
+    /// Bumped by every `refreshKeys()`; a call whose generation is stale
+    /// discards its result.
+    @ObservationIgnored private var keysGeneration = 0
 
     /// Set when the last key load failed (helper/XPC error). The Keys view shows
     /// an error + Retry instead of the misleading "No Keys Found — Generate a
@@ -232,15 +235,20 @@ final class SettingsViewModel {
     }
 
     func refreshKeys() async {
+        // Overlapping calls: only the newest may write results or clear the
+        // spinner; older responses are dropped.
+        keysGeneration += 1
+        let generation = keysGeneration
         isLoadingKeys = true
         keyserverStatus = [:]
         // Cancel any presence checks still running from a previous refresh so
         // their late writes can't repopulate the status map we just cleared.
         keyserverChecks.forEach { $0.cancel() }
         keyserverChecks = []
-        defer { isLoadingKeys = false }
+        defer { if generation == keysGeneration { isLoadingKeys = false } }
         do {
             let keys = try await HelperXPCClient.shared.listAllKeys()
+            guard generation == keysGeneration else { return }
             allKeys = keys
             secretKeys = keys.filter(\.hasSecretKey)
             keysLoadError = nil
@@ -252,6 +260,7 @@ final class SettingsViewModel {
                 }
             }
         } catch {
+            guard generation == keysGeneration else { return }
             // Don't wipe a previously loaded keyring on a transient error —
             // surface the failure and let the user retry (§3.2).
             keysLoadError = error.localizedDescription
@@ -308,6 +317,12 @@ final class SettingsViewModel {
             allKeys = []
             secretKeys = []
             keyserverStatus = [:]
+            keysGeneration += 1 // drop any in-flight refreshKeys result
+            isLoadingKeys = false
+            keysLoadError = nil
+            healthStatus = nil
+            pinentryConfig = nil
+            helperUnresponsive = false
         } catch {
             helperError = error.localizedDescription
         }
@@ -316,6 +331,7 @@ final class SettingsViewModel {
     // MARK: – Private
 
     private func checkKeyserver(fingerprint: String) async {
+        guard !Task.isCancelled else { return }
         keyserverStatus[fingerprint] = .checking
         let fp = fingerprint.uppercased()
         guard let url = URL(string: "https://keys.openpgp.org/vks/v1/by-fingerprint/\(fp)"),

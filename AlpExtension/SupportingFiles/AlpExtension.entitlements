@@ -12,7 +12,7 @@
     </array>
     <key>com.apple.security.temporary-exception.mach-lookup.global-name</key>
     <array>
-        <string>app.alp.Alp.helper</string>
+        <string>app.alp.Alp.helper.ext</string>
     </array>
 </dict>
 </plist>

@@ -18,14 +18,25 @@ extension GPGHelper {
         let args = [
             "--yes", "--status-fd", "2",
             "--decrypt",
+            "--max-output", String(Self.maxDecryptOutput),
             "--output", outputPath,
             "--", inputPath,
         ]
         let (_, stderr, exitCode) = try await runGPGRaw(args)
         let statusText = String(data: stderr, encoding: .utf8) ?? ""
-        guard exitCode == 0 else {
-            throw GPGError.processError(exitCode: exitCode, stderr: statusText)
+        do {
+            guard exitCode == 0 else {
+                throw GPGError.processError(exitCode: exitCode, stderr: statusText)
+            }
+            try Self.requireDecryptionOkay(statusText)
+        } catch {
+            // gpg may have written part of the plaintext before failing (a
+            // truncated or tampered file); don't leave it looking like output.
+            try? FileManager.default.removeItem(atPath: outputPath)
+            throw error
         }
+        // Decrypted plaintext is for the user alone, whatever the umask said.
+        chmod(outputPath, 0o600)
         // Only report a signer for a fully-valid (GOODSIG) signature; a
         // revoked/expired-key signature must not surface as an authenticated
         // signer on the decrypted file.
@@ -68,9 +79,7 @@ extension GPGHelper {
     /// to evaluate trust). The return values match `OwnerTrust`'s title
     /// vocabulary in lowercase form.
     static func parseTrustLevel(from statusText: String) -> String? {
-        for line in statusText.components(separatedBy: "\n") {
-            let parts = line.split(whereSeparator: \.isWhitespace).map(String.init)
-            guard let tag = parts.first(where: { $0.hasPrefix("TRUST_") }) else { continue }
+        for (tag, _) in statusRecords(statusText) where tag.hasPrefix("TRUST_") {
             switch tag {
             case "TRUST_ULTIMATE": return "ultimate"
             case "TRUST_FULLY": return "fully"
@@ -169,17 +178,23 @@ extension GPGHelper {
             guard isValidAbsolutePath(outputPath) else {
                 throw GPGError.encodingError("invalid output path")
             }
-            // Refuse to clobber the source by accident. Compare both the raw
-            // strings and their canonicalized (symlink-resolved) forms so a
-            // symlinked output path can't alias the input and overwrite it
-            // (§2.7).
+            // Refuse to clobber the source by accident. Path strings can't be
+            // trusted to tell files apart (case-insensitive APFS aliases,
+            // hard links, symlinks), so compare the files themselves by
+            // (st_dev, st_ino), and refuse an output that is a symlink at all
+            // — gpg would write through it to wherever it points (§2.7).
             guard outputPath != inputPath else {
                 throw GPGError.encodingError("input and output paths must differ")
             }
-            let resolvedOut = (outputPath as NSString).resolvingSymlinksInPath
-            let resolvedIn = (inputPath as NSString).resolvingSymlinksInPath
-            guard resolvedOut != resolvedIn else {
-                throw GPGError.encodingError("input and output paths resolve to the same file")
+            var outLink = stat()
+            if lstat(outputPath, &outLink) == 0 {
+                guard (outLink.st_mode & S_IFMT) != S_IFLNK else {
+                    throw GPGError.encodingError("output path is a symbolic link")
+                }
+                var input = stat()
+                if stat(inputPath, &input) == 0, input.st_dev == outLink.st_dev, input.st_ino == outLink.st_ino {
+                    throw GPGError.encodingError("input and output paths resolve to the same file")
+                }
             }
             // Output parent directory must exist + be writable. We don't
             // create it: the caller picked the location via NSSavePanel.

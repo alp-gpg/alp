@@ -8,6 +8,8 @@
     <dict>
         <key>app.alp.Alp.helper</key>
         <true/>
+        <key>app.alp.Alp.helper.ext</key>
+        <true/>
     </dict>
     <key>BundleProgram</key>
     <string>Contents/MacOS/AlpHelper</string>

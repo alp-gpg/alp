@@ -10,27 +10,43 @@ final class GPGXPCClient: @unchecked Sendable {
     /// naming `HelperConnection` at each call site.
     static let interactiveCallTimeout = HelperConnection.interactiveCallTimeout
 
-    private let conn = HelperConnection()
+    /// Dedicated Mach service: the helper exports only `GPGMailHelperProtocol`
+    /// there, so nothing outside this client's methods is reachable.
+    private let conn = HelperConnection(
+        machService: BuildConfig.extensionMachService,
+        interface: GPGMailHelperProtocol.self,
+    )
 
     private init() {}
 
     /// Forwards to the shared connection. See `HelperConnection.call`.
     private func call<T: Sendable>(
         timeout: TimeInterval = HelperConnection.callTimeout,
-        _ body: @Sendable (any GPGHelperProtocol, @escaping @Sendable (Result<T, any Error>) -> Void) -> Void,
+        _ body: @Sendable (any GPGMailHelperProtocol, @escaping @Sendable (Result<T, any Error>) -> Void) -> Void,
     ) async throws -> T {
         try await conn.call(timeout: timeout, body)
     }
 
     // MARK: – Async wrappers
 
+    /// `hiddenRecipients` get `--hidden-recipient` (Bcc): their key ID is not
+    /// written into the message. Signing may route through pinentry, hence the
+    /// interactive timeout whenever a signer is given.
     func encrypt(
         _ data: Data,
         recipients: [String],
+        hiddenRecipients: [String] = [],
         signer: String? = nil,
     ) async throws -> Data {
-        try await call { proxy, resume in
-            proxy.encrypt(data: data, recipientFingerprints: recipients, signingFingerprint: signer) { result, error in
+        try await call(timeout: signer == nil ? HelperConnection.callTimeout : Self
+            .interactiveCallTimeout)
+        { proxy, resume in
+            proxy.encrypt(
+                data: data,
+                recipientFingerprints: recipients,
+                hiddenRecipientFingerprints: hiddenRecipients,
+                signingFingerprint: signer,
+            ) { result, error in
                 if let error {
                     resume(.failure(error))
                 } else if let result {
@@ -57,7 +73,7 @@ final class GPGXPCClient: @unchecked Sendable {
     }
 
     func sign(_ data: Data, signer: String) async throws -> (signature: Data, micalg: String) {
-        try await call { proxy, resume in
+        try await call(timeout: Self.interactiveCallTimeout) { proxy, resume in
             proxy.sign(data: data, signingFingerprint: signer) { result, micalg, error in
                 if let error {
                     resume(.failure(error))
@@ -90,8 +106,7 @@ final class GPGXPCClient: @unchecked Sendable {
                 if let error {
                     resume(.failure(error))
                 } else {
-                    let keys = (dataList ?? []).compactMap { try? JSONDecoder().decode(GPGKeyInfo.self, from: $0) }
-                    resume(.success(keys))
+                    resume(Result { try (dataList ?? []).map { try JSONDecoder().decode(GPGKeyInfo.self, from: $0) } })
                 }
             }
         }
@@ -103,8 +118,7 @@ final class GPGXPCClient: @unchecked Sendable {
                 if let error {
                     resume(.failure(error))
                 } else {
-                    let keys = (dataList ?? []).compactMap { try? JSONDecoder().decode(GPGKeyInfo.self, from: $0) }
-                    resume(.success(keys))
+                    resume(Result { try (dataList ?? []).map { try JSONDecoder().decode(GPGKeyInfo.self, from: $0) } })
                 }
             }
         }

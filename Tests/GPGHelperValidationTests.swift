@@ -292,13 +292,13 @@ struct GPGHelperEditKeyValidationTests {
         let helper = GPGHelper()
         let valid = "ABCDEF0123456789ABCDEF0123456789ABCDEF01"
         await #expect(throws: GPGError.self) {
-            try await helper._revokeSubkey("nope", subkeyIndex: 1, reasonCode: 0)
+            try await helper._revokeSubkey("nope", subkeyFingerprint: valid, reasonCode: 0)
         }
         await #expect(throws: GPGError.self) {
-            try await helper._revokeSubkey(valid, subkeyIndex: 0, reasonCode: 0)
+            try await helper._revokeSubkey(valid, subkeyFingerprint: "nope", reasonCode: 0)
         }
         await #expect(throws: GPGError.self) {
-            try await helper._revokeSubkey(valid, subkeyIndex: 1, reasonCode: 99)
+            try await helper._revokeSubkey(valid, subkeyFingerprint: valid, reasonCode: 99)
         }
     }
 
@@ -307,22 +307,22 @@ struct GPGHelperEditKeyValidationTests {
         let helper = GPGHelper()
         let valid = "ABCDEF0123456789ABCDEF0123456789ABCDEF01"
         await #expect(throws: GPGError.self) {
-            try await helper._deleteSubkey("nope", subkeyIndex: 1)
+            try await helper._deleteSubkey("nope", subkeyFingerprint: valid)
         }
         await #expect(throws: GPGError.self) {
-            try await helper._deleteSubkey(valid, subkeyIndex: 51)
+            try await helper._deleteSubkey(valid, subkeyFingerprint: "--homedir=/tmp")
         }
     }
 
     @Test
-    func `deleteSubkeys rejects bad fingerprint or out-of-range index`() async {
+    func `deleteSubkeys rejects bad fingerprints`() async {
         let helper = GPGHelper()
         let valid = "ABCDEF0123456789ABCDEF0123456789ABCDEF01"
         await #expect(throws: GPGError.self) {
-            try await helper._deleteSubkeys("nope", subkeyIndices: [1, 2])
+            try await helper._deleteSubkeys("nope", subkeyFingerprints: [valid])
         }
         await #expect(throws: GPGError.self) {
-            try await helper._deleteSubkeys(valid, subkeyIndices: [1, 99])
+            try await helper._deleteSubkeys(valid, subkeyFingerprints: [valid, "99"])
         }
     }
 
@@ -331,7 +331,7 @@ struct GPGHelperEditKeyValidationTests {
         let helper = GPGHelper()
         let valid = "ABCDEF0123456789ABCDEF0123456789ABCDEF01"
         // Should not call gpg, should not throw.
-        try await helper._deleteSubkeys(valid, subkeyIndices: [])
+        try await helper._deleteSubkeys(valid, subkeyFingerprints: [])
     }
 
     @Test
@@ -370,7 +370,7 @@ struct GPGHelperEditKeyValidationTests {
     func `revokeUserID rejects malformed fingerprint`() async {
         let helper = GPGHelper()
         await #expect(throws: GPGError.self) {
-            try await helper._revokeUserID("nope", uidIndex: 1)
+            try await helper._revokeUserID("nope", uidIndex: 1, expectedUserID: "x")
         }
     }
 
@@ -379,10 +379,10 @@ struct GPGHelperEditKeyValidationTests {
         let helper = GPGHelper()
         let valid = "ABCDEF0123456789ABCDEF0123456789ABCDEF01"
         await #expect(throws: GPGError.self) {
-            try await helper._revokeUserID(valid, uidIndex: 0)
+            try await helper._revokeUserID(valid, uidIndex: 0, expectedUserID: "x")
         }
         await #expect(throws: GPGError.self) {
-            try await helper._revokeUserID(valid, uidIndex: 51)
+            try await helper._revokeUserID(valid, uidIndex: 51, expectedUserID: "x")
         }
     }
 

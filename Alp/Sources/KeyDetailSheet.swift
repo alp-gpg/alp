@@ -6,23 +6,28 @@ import SwiftUI
 /// the Keys table row itself any wider.
 struct KeyDetailSheet: View {
     let key: GPGKeyInfo
-    /// Called when the user picks "Revoke" on a UID. The argument is the
-    /// 1-based UID index gpg expects on its `uid <n>` edit-key command.
-    let onRevokeUID: (_ uidIndex: Int) async -> Void
-    /// Called when the user picks "Revoke" on a subkey row. Argument is
-    /// the 1-based subkey index gpg expects on `key <n>`.
-    let onRevokeSubkey: (_ subkeyIndex: Int) async -> Void
-    /// Called when the user picks "Delete" on a subkey row. Same indexing.
-    let onDeleteSubkey: (_ subkeyIndex: Int) async -> Void
-    /// Called by the bulk "Clean up dead subkeys" action; the array is the
-    /// 1-based indices to drop. The host runs them in one helper call so
-    /// gpg-agent only prompts once.
-    let onCleanupSubkeys: (_ subkeyIndices: [Int]) async -> Void
+    /// Called when the user picks "Revoke" on a UID: the 1-based index gpg
+    /// expects on its `uid <n>` edit-key command, plus the UID text shown at
+    /// that index so the helper can refuse if the key changed meanwhile.
+    let onRevokeUID: (_ uidIndex: Int, _ userID: String) async -> Void
+    /// Called when the user picks "Revoke" on a subkey row, with its fingerprint.
+    let onRevokeSubkey: (_ subkeyFingerprint: String) async -> Void
+    /// Called when the user picks "Delete" on a subkey row, with its fingerprint.
+    let onDeleteSubkey: (_ subkeyFingerprint: String) async -> Void
+    /// Called by the bulk "Clean up dead subkeys" action with the fingerprints
+    /// to drop. The host runs them in one helper call so gpg-agent only
+    /// prompts once.
+    let onCleanupSubkeys: (_ subkeyFingerprints: [String]) async -> Void
+
+    private struct PendingUID {
+        let index: Int
+        let userID: String
+    }
 
     @Environment(\.dismiss) private var dismiss
-    @State private var uidIndexPendingRevoke: Int?
-    @State private var subkeyPendingRevoke: Int?
-    @State private var subkeyPendingDelete: Int?
+    @State private var uidPendingRevoke: PendingUID?
+    @State private var subkeyPendingRevoke: String?
+    @State private var subkeyPendingDelete: String?
     @State private var showingCleanupAlert = false
 
     private static let dateFormatter: DateFormatter = {
@@ -117,7 +122,7 @@ struct KeyDetailSheet: View {
                         Menu {
                             Button("Revoke this UID…", role: .destructive) {
                                 // gpg uses 1-based UID indices.
-                                uidIndexPendingRevoke = offset + 1
+                                uidPendingRevoke = PendingUID(index: offset + 1, userID: uid)
                             }
                         } label: {
                             Image(systemName: "ellipsis.circle")
@@ -138,24 +143,24 @@ struct KeyDetailSheet: View {
         .alert(
             "Revoke this UID?",
             isPresented: Binding(
-                get: { uidIndexPendingRevoke != nil },
+                get: { uidPendingRevoke != nil },
                 set: {
                     if !$0 {
-                        uidIndexPendingRevoke = nil
+                        uidPendingRevoke = nil
                     }
                 },
             ),
         ) {
             Button("Revoke", role: .destructive) {
-                if let idx = uidIndexPendingRevoke {
+                if let pending = uidPendingRevoke {
                     Task {
-                        await onRevokeUID(idx)
-                        uidIndexPendingRevoke = nil
+                        await onRevokeUID(pending.index, pending.userID)
+                        uidPendingRevoke = nil
                     }
                 }
             }
             Button("Cancel", role: .cancel) {
-                uidIndexPendingRevoke = nil
+                uidPendingRevoke = nil
             }
         } message: {
             Text(
@@ -164,12 +169,10 @@ struct KeyDetailSheet: View {
         }
     }
 
-    /// 1-based indices for subkeys that are revoked or expired — the
-    /// "dead" set the cleanup action targets.
-    private var deadSubkeyIndices: [Int] {
-        key.subkeys.enumerated().compactMap { offset, sub in
-            (sub.isRevoked || sub.isExpired) ? offset + 1 : nil
-        }
+    /// Fingerprints of subkeys that are revoked or expired — the "dead" set
+    /// the cleanup action targets.
+    private var deadSubkeyFingerprints: [String] {
+        key.subkeys.filter { $0.isRevoked || $0.isExpired }.map(\.fingerprint)
     }
 
     private var subkeysSection: some View {
@@ -178,8 +181,8 @@ struct KeyDetailSheet: View {
                 Text("Subkeys")
                     .font(.headline)
                 Spacer()
-                if key.hasSecretKey, !deadSubkeyIndices.isEmpty {
-                    Button("Clean up \(deadSubkeyIndices.count) dead", role: .destructive) {
+                if key.hasSecretKey, !deadSubkeyFingerprints.isEmpty {
+                    Button("Clean up \(deadSubkeyFingerprints.count) dead", role: .destructive) {
                         showingCleanupAlert = true
                     }
                     .controlSize(.small)
@@ -187,7 +190,7 @@ struct KeyDetailSheet: View {
                     .help("Remove revoked or expired subkeys from the local keyring")
                 }
             }
-            ForEach(Array(key.subkeys.enumerated()), id: \.offset) { offset, sub in
+            ForEach(key.subkeys) { sub in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Image(systemName: "key")
@@ -203,7 +206,7 @@ struct KeyDetailSheet: View {
                         }
                         Spacer()
                         if key.hasSecretKey {
-                            subkeyMenu(subkeyIndex: offset + 1, isRevoked: sub.isRevoked)
+                            subkeyMenu(subkeyFingerprint: sub.fingerprint, isRevoked: sub.isRevoked)
                         }
                     }
                     HStack(spacing: 16) {
@@ -232,8 +235,8 @@ struct KeyDetailSheet: View {
             ),
         ) {
             Button("Revoke", role: .destructive) {
-                if let idx = subkeyPendingRevoke {
-                    Task { await onRevokeSubkey(idx); subkeyPendingRevoke = nil }
+                if let fingerprint = subkeyPendingRevoke {
+                    Task { await onRevokeSubkey(fingerprint); subkeyPendingRevoke = nil }
                 }
             }
             Button("Cancel", role: .cancel) { subkeyPendingRevoke = nil }
@@ -254,8 +257,8 @@ struct KeyDetailSheet: View {
             ),
         ) {
             Button("Delete", role: .destructive) {
-                if let idx = subkeyPendingDelete {
-                    Task { await onDeleteSubkey(idx); subkeyPendingDelete = nil }
+                if let fingerprint = subkeyPendingDelete {
+                    Task { await onDeleteSubkey(fingerprint); subkeyPendingDelete = nil }
                 }
             }
             Button("Cancel", role: .cancel) { subkeyPendingDelete = nil }
@@ -266,26 +269,26 @@ struct KeyDetailSheet: View {
         }
         .alert("Clean up dead subkeys?", isPresented: $showingCleanupAlert) {
             Button("Remove", role: .destructive) {
-                let indices = deadSubkeyIndices
-                Task { await onCleanupSubkeys(indices) }
+                let fingerprints = deadSubkeyFingerprints
+                Task { await onCleanupSubkeys(fingerprints) }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(
-                "Removes the \(deadSubkeyIndices.count) revoked or expired subkey(s) from the local keyring in a single operation. The primary key and any active subkeys stay untouched. This is local-only; people who have already imported this key keep their copy of the dead subkeys.",
+                "Removes the \(deadSubkeyFingerprints.count) revoked or expired subkey(s) from the local keyring in a single operation. The primary key and any active subkeys stay untouched. This is local-only; people who have already imported this key keep their copy of the dead subkeys.",
             )
         }
     }
 
-    private func subkeyMenu(subkeyIndex: Int, isRevoked: Bool) -> some View {
+    private func subkeyMenu(subkeyFingerprint: String, isRevoked: Bool) -> some View {
         Menu {
             if !isRevoked {
                 Button("Revoke this subkey…", role: .destructive) {
-                    subkeyPendingRevoke = subkeyIndex
+                    subkeyPendingRevoke = subkeyFingerprint
                 }
             }
             Button("Delete this subkey…", role: .destructive) {
-                subkeyPendingDelete = subkeyIndex
+                subkeyPendingDelete = subkeyFingerprint
             }
         } label: {
             Image(systemName: "ellipsis.circle")

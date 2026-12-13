@@ -8,8 +8,10 @@ enum GPGError: Error {
     case decryptionFailed(String)
     case verificationFailed(String)
     case xpcUnavailable
+    case timedOut
     case encodingError(String)
     case importRejected(String)
+    case ambiguousRecipient(String)
 }
 
 extension GPGError: LocalizedError {
@@ -29,10 +31,16 @@ extension GPGError: LocalizedError {
             String(localized: "Signature verification failed: \(detail)")
         case .xpcUnavailable:
             String(localized: "GPG helper service is not running. Open Alp and install the helper.")
+        case .timedOut:
+            String(localized: "The GPG helper did not answer in time. The operation may or may not have completed.")
         case let .encodingError(detail):
             String(localized: "Message encoding error: \(detail)")
         case let .importRejected(detail):
             String(localized: "gpg refused to import the key: \(detail)")
+        case let .ambiguousRecipient(email):
+            String(
+                localized: "More than one usable key matches \(email). Remove or disable the extra keys, then try again.",
+            )
         }
     }
 
@@ -81,8 +89,10 @@ extension GPGError {
         case .decryptionFailed: 5
         case .verificationFailed: 6
         case .xpcUnavailable: 7
+        case .timedOut: 11
         case .encodingError: 8
         case .importRejected: 9
+        case .ambiguousRecipient: 10
         }
     }
 }

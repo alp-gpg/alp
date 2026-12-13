@@ -36,6 +36,13 @@ extension GPGHelper {
         // 2. Secret key — gpg-agent prompts via pinentry for the
         //    secret-key passphrase. We never see it.
         let sec = try await _exportSecretKey(fingerprint)
+        // gpg can exit 0 with nothing exported (e.g. a public-only or
+        // stub key); a "backup" without the secret key must not look like one.
+        guard let secText = String(data: sec, encoding: .utf8),
+              secText.contains("-----BEGIN PGP PRIVATE KEY BLOCK-----")
+        else {
+            throw GPGError.encodingError("no secret key block was exported; refusing to create a backup without it")
+        }
         // 3. Fresh revocation certificate. Reason 0 ("no reason"), no
         //    description; the user can regenerate a more specific one
         //    later if they actually need to revoke. We do not import
@@ -59,9 +66,7 @@ extension GPGHelper {
         if let pubText = String(data: pub, encoding: .utf8) {
             sections.append(pubText)
         }
-        if let secText = String(data: sec, encoding: .utf8) {
-            sections.append(secText)
-        }
+        sections.append(secText)
         if let revokeText = String(data: revoke, encoding: .utf8) {
             // Colon-guard the BEGIN line, exactly like gpg's own
             // openpgp-revocs.d files: the armor scanner then never opens the
@@ -140,7 +145,7 @@ extension GPGHelper {
         let out = try await runGPG(["--export-ownertrust"])
         let text = String(data: out, encoding: .utf8) ?? ""
         return text.components(separatedBy: "\n")
-            .filter { $0.hasPrefix(fingerprint + ":") }
+            .filter { $0.uppercased().hasPrefix(fingerprint.uppercased() + ":") }
             .joined(separator: "\n")
     }
 
@@ -156,10 +161,15 @@ extension GPGHelper {
         //    archive passphrase. `--output -` so we get the plaintext
         //    in-process rather than spilling it to disk. `--max-output`
         //    bounds a decompression-bomb backup (parity with `_decrypt`).
-        let plaintext = try await runGPG(
-            ["--yes", "--decrypt", "--max-output", String(Self.maxDecryptOutput),
+        let (plaintext, decryptStatus, decryptExit) = try await runGPGRaw(
+            ["--yes", "--decrypt", "--status-fd", "2", "--max-output", String(Self.maxDecryptOutput),
              "--output", "-", "--", bundlePath],
         )
+        let decryptText = String(data: decryptStatus, encoding: .utf8) ?? ""
+        guard decryptExit == 0 else {
+            throw GPGError.processError(exitCode: decryptExit, stderr: decryptText)
+        }
+        try Self.requireDecryptionOkay(decryptText)
 
         // 2. Import every armored block in the plaintext. gpg reads
         //    multiple PGP blocks from a single stream, so one call is
@@ -173,29 +183,54 @@ extension GPGHelper {
             throw GPGError.processError(exitCode: importExit, stderr: importStatus)
         }
 
-        // 3. Re-apply ownertrust if the bundle carried it. Missing is
-        //    fine — the user never set explicit trust on this key.
+        // 4. Pull every unique fingerprint out of the IMPORT_OK lines.
+        let imported = Self.parseImportedFingerprints(from: importStatus)
+
+        // 3. Re-apply ownertrust if the bundle carried it — but only for keys
+        //    this very bundle imported. The bundle is untrusted input: without
+        //    that filter it could mint ultimate trust for any key already in
+        //    the keyring. A missing section is fine (the user never set
+        //    explicit trust); a failing import is reported, not swallowed.
         if let text = String(data: plaintext, encoding: .utf8),
            let trustText = Self.extractOwnertrustSection(from: text)
         {
-            _ = try? await runGPG(
-                ["--batch", "--yes", "--import-ownertrust"],
-                input: Data(trustText.utf8),
-            )
+            let allowed = Self.filterOwnertrust(trustText, toFingerprints: imported)
+            if !allowed.isEmpty {
+                _ = try await runGPG(
+                    ["--batch", "--yes", "--import-ownertrust"],
+                    input: Data(allowed.utf8),
+                )
+            }
         }
 
-        // 4. Pull every unique fingerprint out of the IMPORT_OK lines.
-        return Self.parseImportedFingerprints(from: importStatus)
+        return imported
     }
 
     /// Return the ownertrust payload that follows the
     /// `# ownertrust:` marker in a backup bundle, or nil when the
     /// marker is missing or the section is empty/whitespace-only.
     static func extractOwnertrustSection(from text: String) -> String? {
-        guard let marker = text.range(of: "# ownertrust:") else { return nil }
+        // The marker must start a line: an armored block or comment cannot
+        // smuggle one in mid-line.
+        guard let marker = text.range(of: "(?m)^# ownertrust:", options: .regularExpression) else { return nil }
         let trustText = text[marker.upperBound...]
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return trustText.isEmpty ? nil : trustText
+    }
+
+    /// Keeps only well-formed `<fingerprint>:<level>:` lines whose fingerprint is
+    /// in `fingerprints` (compared case-insensitively).
+    static func filterOwnertrust(_ text: String, toFingerprints fingerprints: [String]) -> String {
+        let allowed = Set(fingerprints.map { $0.uppercased() })
+        let kept = text.components(separatedBy: "\n").compactMap { rawLine -> String? in
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            let fields = line.split(separator: ":", omittingEmptySubsequences: false)
+            guard fields.count >= 2, allowed.contains(fields[0].uppercased()),
+                  let level = Int(fields[1]), (0 ... 6).contains(level) // export-ownertrust writes 6 for ultimate
+            else { return nil }
+            return line
+        }
+        return kept.isEmpty ? "" : kept.joined(separator: "\n") + "\n"
     }
 
     /// Pull every unique 40-hex fingerprint out of gpg's `IMPORT_OK`
@@ -203,11 +238,9 @@ extension GPGHelper {
     static func parseImportedFingerprints(from statusText: String) -> [String] {
         var seen = Set<String>()
         var fingerprints: [String] = []
-        for line in statusText.components(separatedBy: "\n") {
-            let parts = line.split(whereSeparator: \.isWhitespace).map(String.init)
-            guard let idx = parts.firstIndex(of: "IMPORT_OK"), parts.count > idx + 2 else { continue }
-            let fp = parts[idx + 2]
-            guard isValidFingerprint(fp), seen.insert(fp).inserted else { continue }
+        for (keyword, args) in statusRecords(statusText) where keyword == "IMPORT_OK" {
+            guard args.count > 1, case let fp = args[1], isValidFingerprint(fp),
+                  seen.insert(fp).inserted else { continue }
             fingerprints.append(fp)
         }
         return fingerprints

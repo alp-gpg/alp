@@ -30,6 +30,7 @@ struct XPCRoundtripTests {
             helper.encrypt(
                 data: plaintext,
                 recipientFingerprints: [fp],
+                hiddenRecipientFingerprints: [],
                 signingFingerprint: fp,
             ) { data, error in
                 if let error {
@@ -110,6 +111,7 @@ struct XPCRoundtripTests {
             helper.encrypt(
                 data: Data("x".utf8),
                 recipientFingerprints: ["NOT_A_FINGERPRINT"],
+                hiddenRecipientFingerprints: [],
                 signingFingerprint: nil,
             ) { _, error in cont.resume(returning: error) }
         }

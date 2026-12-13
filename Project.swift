@@ -233,8 +233,8 @@ let project = Project(
 
         // ── Live XPC smoke tests ───────────────────────────────────────
         // Hosted in Alp.app on purpose: AlpHelper only accepts connections
-        // from `app.alp.Alp` or `app.alp.Alp.extension` (BuildConfig
-        // .clientRequirement). A standalone test bundle is `app.alp.Alp.tests`
+        // from `app.alp.Alp` (BuildConfig.appClientRequirement; the extension
+        // gets its own reduced service). A standalone test bundle is `app.alp.Alp.tests`
         // and the system kills its connection before any reply, so these
         // tests can only reach a real installed helper from inside the app's
         // own code-signing identity. Skips itself when no helper is running.

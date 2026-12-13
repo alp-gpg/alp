@@ -157,8 +157,7 @@ final class SettingsViewModel {
 
     func installAlpPinentry() async {
         do {
-            let bundlePath = Bundle.main.bundlePath
-            try await HelperXPCClient.shared.installAlpPinentry(bundlePath: bundlePath)
+            try await HelperXPCClient.shared.installAlpPinentry()
             await refreshPinentryConfig()
             await refreshHealth()
         } catch {
@@ -213,6 +212,7 @@ final class SettingsViewModel {
     var helperError: String?
 
     func load() async {
+        HelperInstaller.refreshRegistrationIfStale()
         helperStatus = helperService.status
         if pinningObserver == nil {
             pinningObserver = NotificationCenter.default.addObserver(

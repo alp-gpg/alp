@@ -4,6 +4,25 @@ import Foundation
 /// GPGHelper.swift to keep that file within the lint length budget.
 /// These touch no actor state — they transform gpg output into value types.
 extension GPGHelper {
+    /// Status records (`[GNUPG:] KEYWORD arg…`) from gpg's `--status-fd 2`
+    /// stream. gpg interleaves its human-readable text on the same stream, and
+    /// that text embeds attacker-controlled key UIDs ("encrypted with … \"UID\""),
+    /// so a record is accepted ONLY when the line starts with the literal token
+    /// `[GNUPG:]` followed by a space; the keyword is then the second token.
+    /// Every status parser must go through here — never search a line for a
+    /// keyword (a UID like `x GOODSIG <keyid> Alice` would forge a verdict).
+    static func statusRecords(_ text: String) -> [(keyword: String, args: [String])] {
+        // Split on a literal "\n" only: `Character`-based splitting would treat "\r\n"
+        // as one unit, and Unicode line separators must never start a record.
+        text.components(separatedBy: "\n").compactMap { rawLine in
+            let line = rawLine.trimmingCharacters(in: .init(charactersIn: "\r"))
+            guard line.hasPrefix("[GNUPG:] ") else { return nil }
+            let tokens = line.dropFirst("[GNUPG:] ".count).split(separator: " ").map(String.init)
+            guard let keyword = tokens.first else { return nil }
+            return (keyword, Array(tokens.dropFirst()))
+        }
+    }
+
     /// Parses gpg's `--status-fd` output for a single signature.
     ///
     /// `isValid` is true ONLY for a `GOODSIG` — a cryptographically-good
@@ -15,49 +34,53 @@ extension GPGHelper {
     /// is exactly the forgery a verifying mail client must not accept.
     ///
     /// Exactly one of GOODSIG / EXPSIG / EXPKEYSIG / REVKEYSIG / BADSIG / ERRSIG
-    /// accompanies each checked signature (GnuPG doc/DETAILS).
+    /// accompanies each checked signature (GnuPG doc/DETAILS). The result is
+    /// only meaningful for exactly one signature, so a message carrying
+    /// several fails closed rather than letting one of them speak for all.
     func signatureVerdict(from statusText: String) -> (isValid: Bool, fingerprint: String?, displayName: String?) {
-        var validSigFingerprint: String? // full 40-hex fingerprint from VALIDSIG
+        var validSigFingerprint: String? // primary-key fingerprint from VALIDSIG
         var signerKeyID: String? // long key-id from the status keyword line
         var displayName: String?
         var sawGood = false
         var sawBadOrError = false // BADSIG / ERRSIG / EXP*SIG / REVKEYSIG
+        var newSigCount = 0
+        var verdictCount = 0
 
-        for line in statusText.components(separatedBy: "\n") {
-            let parts = line.components(separatedBy: " ")
-            // VALIDSIG <fpr> ... — only trust it as a fingerprint when it is a
-            // real 40-hex value, never as a proxy for validity.
-            if let idx = parts.firstIndex(of: "VALIDSIG"), parts.count > idx + 1 {
-                let candidate = parts[idx + 1]
-                if candidate.count == 40, candidate.allSatisfy(\.isHexDigit) {
+        for (keyword, args) in Self.statusRecords(statusText) {
+            switch keyword {
+            case "NEWSIG":
+                newSigCount += 1
+            case "VALIDSIG":
+                // VALIDSIG <signing-fpr> <date> <ts> <expire> <ver> <rsvd>
+                // <pkalgo> <hashalgo> <class> [<primary-fpr>] — report the
+                // primary key (field 10) so it matches the keyring's listing,
+                // falling back to the signing key when it is absent.
+                let candidate = args.count > 9 ? args[9] : args.first
+                if let candidate, Self.isValidFingerprint(candidate) {
                     validSigFingerprint = candidate
                 }
-            }
-            // <KEYWORD> <long_keyid> <username...>
-            for keyword in ["GOODSIG", "EXPSIG", "EXPKEYSIG", "REVKEYSIG", "BADSIG"] {
-                guard let idx = parts.firstIndex(of: keyword) else { continue }
-                if parts.count > idx + 1 {
-                    signerKeyID = parts[idx + 1]
-                }
-                if parts.count > idx + 2 {
-                    let name = parts[(idx + 2)...].joined(separator: " ")
-                        .trimmingCharacters(in: .whitespaces)
-                    if !name.isEmpty {
-                        displayName = name
-                    }
+            case "GOODSIG", "EXPSIG", "EXPKEYSIG", "REVKEYSIG", "BADSIG":
+                // <KEYWORD> <long_keyid> <username...>
+                verdictCount += 1
+                signerKeyID = args.first
+                let name = args.dropFirst().joined(separator: " ")
+                if !name.isEmpty {
+                    displayName = name
                 }
                 if keyword == "GOODSIG" {
                     sawGood = true
                 } else {
                     sawBadOrError = true
                 }
-            }
-            // ERRSIG carries no username (key missing / unsupported algo).
-            if parts.contains("ERRSIG") {
+            case "ERRSIG": // carries no username (key missing / unsupported algo)
+                verdictCount += 1
                 sawBadOrError = true
+            default:
+                break
             }
         }
 
+        guard max(newSigCount, verdictCount) <= 1 else { return (false, nil, nil) }
         let isValid = sawGood && !sawBadOrError
         return (isValid, validSigFingerprint ?? signerKeyID, displayName)
     }
@@ -93,6 +116,8 @@ extension GPGHelper {
 
         var primaryFingerprint: String?
         var primaryUIDs: [String] = []
+        var primaryUIDValidity: [String] = []
+        var primaryValidity = ""
         var primaryCapabilities = ""
         var primaryExpiry: Date?
         var primaryOwnerTrust: String?
@@ -139,9 +164,15 @@ extension GPGHelper {
                 ownerTrustCode: primaryOwnerTrust,
                 creationDate: primaryCreated,
                 algorithm: primaryAlgorithm,
+                userIDValidity: primaryUIDValidity,
+                isRevoked: primaryValidity == "r",
+                isDisabled: primaryCapabilities.contains("D"),
+                isInvalid: primaryValidity == "i",
             ))
             primaryFingerprint = nil
             primaryUIDs = []
+            primaryUIDValidity = []
+            primaryValidity = ""
             primaryCapabilities = ""
             primaryExpiry = nil
             primaryOwnerTrust = nil
@@ -157,12 +188,9 @@ extension GPGHelper {
 
             if recordType.hasPrefix("pub") || recordType.hasPrefix("sec") {
                 flushPrimary()
+                primaryValidity = fields.count > 1 ? fields[1] : ""
                 primaryCapabilities = fields.count > 11 ? fields[11] : ""
-                if fields.count > 6, let ts = TimeInterval(fields[6]), ts > 0 {
-                    primaryExpiry = Date(timeIntervalSince1970: ts)
-                } else {
-                    primaryExpiry = nil
-                }
+                primaryExpiry = Self.date(fromField: fields, at: 6)
                 // Field 9 of the pub colon record is the ownertrust code.
                 if fields.count > 8, !fields[8].isEmpty {
                     primaryOwnerTrust = fields[8]
@@ -171,11 +199,7 @@ extension GPGHelper {
                 }
                 // Field 6 (creation timestamp) and the bits/algo/curve
                 // triple feed the inspector view's metadata block.
-                if fields.count > 5, let ts = TimeInterval(fields[5]), ts > 0 {
-                    primaryCreated = Date(timeIntervalSince1970: ts)
-                } else {
-                    primaryCreated = nil
-                }
+                primaryCreated = Self.date(fromField: fields, at: 5)
                 primaryAlgorithm = Self.formatAlgorithm(
                     id: fields.count > 3 ? fields[3] : "",
                     bits: fields.count > 2 ? fields[2] : "",
@@ -186,9 +210,7 @@ extension GPGHelper {
                 var pending = PendingSubkey()
                 pending.isRevoked = fields.count > 1 && fields[1] == "r"
                 pending.capabilities = fields.count > 11 ? fields[11] : ""
-                if fields.count > 6, let ts = TimeInterval(fields[6]), ts > 0 {
-                    pending.expiry = Date(timeIntervalSince1970: ts)
-                }
+                pending.expiry = Self.date(fromField: fields, at: 6)
                 pending.algorithm = Self.formatAlgorithm(
                     id: fields.count > 3 ? fields[3] : "",
                     bits: fields.count > 2 ? fields[2] : "",
@@ -205,10 +227,17 @@ extension GPGHelper {
                 }
             } else if recordType == "uid", fields.count > 9, !fields[9].isEmpty {
                 primaryUIDs.append(Self.decodeColonField(fields[9]))
+                primaryUIDValidity.append(fields.count > 1 && !fields[1].isEmpty ? fields[1] : "-")
             }
         }
         flushPrimary()
         return keys
+    }
+
+    /// A colon-listing timestamp field as a `Date`; nil when absent, empty or 0.
+    private static func date(fromField fields: [String], at index: Int) -> Date? {
+        guard fields.count > index, let ts = TimeInterval(fields[index]), ts > 0 else { return nil }
+        return Date(timeIntervalSince1970: ts)
     }
 
     /// Maps gpg's numeric algorithm id + bit size + curve name to a

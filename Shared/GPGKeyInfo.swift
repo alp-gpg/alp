@@ -59,6 +59,16 @@ struct GPGKeyInfo: Codable, Identifiable, Hashable {
     var creationDate: Date?
     /// Primary-key algorithm description, mirroring `GPGSubkey.algorithm`.
     var algorithm: String?
+    /// Colon-listing validity per entry of `userIDs` (field 2 of each `uid`
+    /// record: `r` revoked, `e` expired, `i` invalid, `f`/`u` full/ultimate, …).
+    /// Empty when unknown (older helper), in which case every UID counts as valid.
+    var userIDValidity: [String] = []
+    /// Primary key revoked (`pub:r`).
+    var isRevoked = false
+    /// Primary key disabled (`D` in the capability field).
+    var isDisabled = false
+    /// Primary key flagged invalid by gpg (`pub:i`, e.g. a missing self-signature).
+    var isInvalid = false
 
     var id: String {
         fingerprint
@@ -73,16 +83,48 @@ struct GPGKeyInfo: Codable, Identifiable, Hashable {
         userIDs.first ?? fingerprint
     }
 
+    /// False for a key gpg will refuse to encrypt to or trust: revoked,
+    /// expired, disabled or invalid.
+    var isUsable: Bool {
+        !isRevoked && !isExpired && !isDisabled && !isInvalid
+    }
+
+    /// Whether the key as a whole can encrypt (uppercase `E` in the colon
+    /// capability field — lowercase is the primary key's own).
+    var canEncrypt: Bool {
+        capabilities.contains("E")
+    }
+
     /// Lowercased addresses extracted from each UID's angle-bracketed
-    /// `<email@host>` segment. UIDs without a bracketed address are skipped.
+    /// `<email@host>` segment. UIDs without a bracketed address, and revoked
+    /// UIDs, are skipped (an expired or revoked *key* is `isUsable`'s concern).
     var emails: [String] {
-        userIDs.compactMap { uid in
-            guard let lt = uid.firstIndex(of: "<"),
-                  let gt = uid.lastIndex(of: ">"),
-                  lt < gt else { return nil }
-            let address = uid[uid.index(after: lt) ..< gt]
-            return String(address).lowercased()
+        userIDs.indices.compactMap { index in
+            Self.isLiveUID(validity: validity(ofUID: index)) ? Self.email(in: userIDs[index]) : nil
         }
+    }
+
+    /// Validity codes of the live UIDs carrying exactly `email` (lowercased).
+    func uidValidity(forEmail email: String) -> [String] {
+        userIDs.indices.compactMap { index in
+            let code = validity(ofUID: index)
+            return Self.isLiveUID(validity: code) && Self.email(in: userIDs[index]) == email ? code : nil
+        }
+    }
+
+    private func validity(ofUID index: Int) -> String {
+        userIDValidity.indices.contains(index) ? userIDValidity[index] : "-"
+    }
+
+    private static func isLiveUID(validity: String) -> Bool {
+        validity != "r"
+    }
+
+    private static func email(in uid: String) -> String? {
+        guard let lt = uid.firstIndex(of: "<"),
+              let gt = uid.lastIndex(of: ">"),
+              lt < gt else { return nil }
+        return String(uid[uid.index(after: lt) ..< gt]).lowercased()
     }
 
     /// Name-only portion of the primary UID, stripped of the email address.
@@ -116,6 +158,10 @@ struct GPGKeyInfo: Codable, Identifiable, Hashable {
         ownerTrustCode: String? = nil,
         creationDate: Date? = nil,
         algorithm: String? = nil,
+        userIDValidity: [String] = [],
+        isRevoked: Bool = false,
+        isDisabled: Bool = false,
+        isInvalid: Bool = false,
     ) {
         self.fingerprint = fingerprint
         self.userIDs = userIDs
@@ -126,6 +172,29 @@ struct GPGKeyInfo: Codable, Identifiable, Hashable {
         self.ownerTrustCode = ownerTrustCode
         self.creationDate = creationDate
         self.algorithm = algorithm
+        self.userIDValidity = userIDValidity
+        self.isRevoked = isRevoked
+        self.isDisabled = isDisabled
+        self.isInvalid = isInvalid
+    }
+
+    /// The validity fields are decoded with defaults so an app and helper from
+    /// different builds still understand each other's JSON instead of dropping keys.
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        fingerprint = try c.decode(String.self, forKey: .fingerprint)
+        userIDs = try c.decode([String].self, forKey: .userIDs)
+        capabilities = try c.decode(String.self, forKey: .capabilities)
+        hasSecretKey = try c.decode(Bool.self, forKey: .hasSecretKey)
+        expiryDate = try c.decodeIfPresent(Date.self, forKey: .expiryDate)
+        subkeys = try c.decode([GPGSubkey].self, forKey: .subkeys)
+        ownerTrustCode = try c.decodeIfPresent(String.self, forKey: .ownerTrustCode)
+        creationDate = try c.decodeIfPresent(Date.self, forKey: .creationDate)
+        algorithm = try c.decodeIfPresent(String.self, forKey: .algorithm)
+        userIDValidity = try c.decodeIfPresent([String].self, forKey: .userIDValidity) ?? []
+        isRevoked = try c.decodeIfPresent(Bool.self, forKey: .isRevoked) ?? false
+        isDisabled = try c.decodeIfPresent(Bool.self, forKey: .isDisabled) ?? false
+        isInvalid = try c.decodeIfPresent(Bool.self, forKey: .isInvalid) ?? false
     }
 }
 

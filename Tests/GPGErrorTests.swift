@@ -14,6 +14,8 @@ struct GPGErrorTests {
             .xpcUnavailable,
             .encodingError("nil data"),
             .importRejected("bad key material"),
+            .timedOut,
+            .ambiguousRecipient("a@b.com"),
         ]
         for error in cases {
             #expect(error.errorDescription != nil)
@@ -60,7 +62,7 @@ struct GPGErrorTests {
             .gpgNotFound, .processError(exitCode: 0, stderr: ""),
             .noSigningKey, .missingKeys([]), .decryptionFailed(""),
             .verificationFailed(""), .xpcUnavailable, .encodingError(""),
-            .importRejected(""),
+            .importRejected(""), .timedOut, .ambiguousRecipient(""),
         ]
         let codes = cases.map(\.asNSError.code)
         #expect(Set(codes).count == codes.count)

@@ -290,40 +290,42 @@ struct KeySettingsView: View {
             PublishKeySheet(key: key)
         }
         .sheet(item: $keyForDetail) { key in
+            // Always render the live key from the view model: the item captured
+            // when the sheet opened goes stale after every subkey/UID edit.
             KeyDetailSheet(
-                key: key,
-                onRevokeUID: { uidIndex in
+                key: vm.allKeys.first { $0.fingerprint == key.fingerprint } ?? key,
+                onRevokeUID: { uidIndex, userID in
                     await runHelperAction("Revoke UID") {
                         try await HelperXPCClient.shared.revokeUserID(
-                            fingerprint: key.fingerprint, uidIndex: uidIndex,
+                            fingerprint: key.fingerprint, uidIndex: uidIndex, expectedUserID: userID,
                         )
                         await vm.refreshKeys()
                     }
                 },
-                onRevokeSubkey: { subkeyIndex in
+                onRevokeSubkey: { subkeyFingerprint in
                     await runHelperAction("Revoke subkey") {
                         try await HelperXPCClient.shared.revokeSubkey(
                             fingerprint: key.fingerprint,
-                            subkeyIndex: subkeyIndex,
-                            reasonCode: 1, // 1 = key superseded; safest default
+                            subkeyFingerprint: subkeyFingerprint,
+                            reasonCode: 2, // gpg revkey menu: 2 = key is superseded
                         )
                         await vm.refreshKeys()
                     }
                 },
-                onDeleteSubkey: { subkeyIndex in
+                onDeleteSubkey: { subkeyFingerprint in
                     await runHelperAction("Delete subkey") {
                         try await HelperXPCClient.shared.deleteSubkey(
                             fingerprint: key.fingerprint,
-                            subkeyIndex: subkeyIndex,
+                            subkeyFingerprint: subkeyFingerprint,
                         )
                         await vm.refreshKeys()
                     }
                 },
-                onCleanupSubkeys: { indices in
+                onCleanupSubkeys: { subkeyFingerprints in
                     await runHelperAction("Clean up subkeys") {
                         try await HelperXPCClient.shared.deleteSubkeys(
                             fingerprint: key.fingerprint,
-                            subkeyIndices: indices,
+                            subkeyFingerprints: subkeyFingerprints,
                         )
                         await vm.refreshKeys()
                     }

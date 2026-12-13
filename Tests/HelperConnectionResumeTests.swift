@@ -18,13 +18,13 @@ struct HelperConnectionResumeTests {
         // A crashed helper can drop a reply without firing the error handler.
         // Without the watchdog timer this await would never return.
         await #expect(throws: GPGError.self) {
-            let _: Int = try await HelperConnection().call(timeout: 0.2) { _, _ in }
+            let _: Int = try await HelperConnection().call(timeout: 0.2) { (_: any GPGHelperProtocol, _) in }
         }
     }
 
     @Test
     func `keeps the first result when the reply block fires repeatedly`() async throws {
-        let value: Int = try await HelperConnection().call(timeout: 5) { _, resume in
+        let value: Int = try await HelperConnection().call(timeout: 5) { (_: any GPGHelperProtocol, resume) in
             resume(.success(1))
             resume(.success(2))
             resume(.failure(GPGError.xpcUnavailable))
@@ -37,7 +37,7 @@ struct HelperConnectionResumeTests {
         // The reply block is documented as safe to call from arbitrary XPC
         // queues, so the guard has to hold under a genuine race, not just
         // sequential re-entry.
-        let value: Int = try await HelperConnection().call(timeout: 5) { _, resume in
+        let value: Int = try await HelperConnection().call(timeout: 5) { (_: any GPGHelperProtocol, resume) in
             DispatchQueue.concurrentPerform(iterations: 64) { iteration in
                 resume(.success(iteration))
             }
@@ -50,7 +50,7 @@ struct HelperConnectionResumeTests {
         // The dangerous ordering: watchdog resumes the continuation, then the
         // real reply turns up. The late resume must be dropped, not trapped on.
         await #expect(throws: GPGError.self) {
-            let _: Int = try await HelperConnection().call(timeout: 0.2) { _, resume in
+            let _: Int = try await HelperConnection().call(timeout: 0.2) { (_: any GPGHelperProtocol, resume) in
                 DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) {
                     resume(.success(7))
                 }
@@ -59,5 +59,38 @@ struct HelperConnectionResumeTests {
         // Outlive the late resume — the crash it would cause happens off this
         // task, so returning before it fires would report a false pass.
         try await Task.sleep(for: .seconds(1))
+    }
+
+    @Test
+    func `a timeout is reported as unknown-outcome, not as helper unavailable`() async {
+        do {
+            let _: Int = try await HelperConnection().call(timeout: 0.1) { (_: any GPGHelperProtocol, _) in }
+            Issue.record("expected a timeout")
+        } catch GPGError.timedOut {
+            // expected
+        } catch {
+            Issue.record("wrong error: \(error)")
+        }
+        #expect(GPGError.timedOut.errorDescription?.contains("may or may not") == true)
+    }
+
+    @Test
+    func `concurrent calls resolve independently`() async throws {
+        let connection = HelperConnection()
+        async let slow: Int = connection.call(timeout: 5) { (_: any GPGHelperProtocol, resume) in
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { resume(.success(1)) }
+        }
+        async let fast: Int = connection.call(timeout: 5) { (_: any GPGHelperProtocol, resume) in
+            resume(.success(2))
+        }
+        async let doomed: Int = connection.call(timeout: 0.1) { (_: any GPGHelperProtocol, _) in }
+        #expect(try await fast == 2)
+        #expect(try await slow == 1)
+        do {
+            _ = try await doomed
+            Issue.record("expected a timeout")
+        } catch {
+            #expect(error is GPGError)
+        }
     }
 }

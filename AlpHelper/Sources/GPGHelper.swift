@@ -1,5 +1,6 @@
 import Foundation
 import os.log
+import Security
 
 private let log = Logger(subsystem: "app.alp.Alp.helper", category: "GPGHelper")
 
@@ -21,15 +22,18 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
     /// 4× the input cap leaves ample headroom for legitimately compressible
     /// mail while still bounding the blast radius.
     static let maxDecryptOutput = 4 * maxPayloadSize
+    /// Upper bound on a detached signature sent to `verify`; real ones are a
+    /// few KB, and it is written to a temp file.
+    static let maxSignatureSize = 1024 * 1024
     /// Maximum recipients per encrypt call.
     static let maxRecipients = 100
 
-    /// RFC 4880 full fingerprints are 40 hex chars. Reject anything else before
+    /// Full fingerprints are 40 (v4) or 64 (v6, RFC 9580) hex chars. Reject anything else before
     /// passing to gpg so a malicious caller cannot smuggle flags like
     /// `--homedir /evil` through the --recipient / --local-user arguments.
     static func isValidFingerprint(_ value: String) -> Bool {
-        guard value.count == 40 else { return false }
-        return value.allSatisfy(\.isHexDigit)
+        guard value.count == 40 || value.count == 64 else { return false } // v4 / v6
+        return value.allSatisfy { $0.isASCII && $0.isHexDigit }
     }
 
     /// Validation for file-op paths sent over XPC. Rejects relative
@@ -55,8 +59,8 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
     /// prompt. Beyond `isValidAbsolutePath`, reject any character that has
     /// meaning inside a double-quoted shell string — a quote, `$`, or backtick
     /// would let a caller break out and inject arbitrary commands into the
-    /// shim. The only legitimate caller passes `Bundle.main.bundlePath`, which
-    /// never contains these. We also require a `.app` bundle so a stray path
+    /// shim. The helper derives the path from its own location, which never
+    /// contains these. We also require a `.app` bundle so a stray path
     /// can't redirect the shim somewhere unexpected.
     static func isValidBundlePathForShim(_ value: String) -> Bool {
         guard isValidAbsolutePath(value), value.hasSuffix(".app") else { return false }
@@ -114,13 +118,23 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
     /// interactive XPC client timeout (300 s, for pinentry-driven calls) so the
     /// watchdog never kills a call the client still cares about, while still
     /// guaranteeing a wedged gpg/gpg-agent/pinentry can't orphan a process or
-    /// pin a cooperative-pool thread forever (§2.3).
+    /// pin a thread forever (§2.3).
     private static let processWatchdogTimeout: TimeInterval = 310
 
     /// Shared serial queue for the per-call watchdog timers — reused across
     /// invocations rather than allocated per call. The timer work items stay
     /// per-call; only the queue is shared.
     private static let watchdogQueue = DispatchQueue(label: "app.alp.Alp.gpg-watchdog")
+
+    /// Blocking process I/O (pipe reads, `waitUntilExit`) runs here, never on
+    /// the Swift cooperative pool: a gpg call parked behind a pinentry prompt
+    /// would otherwise pin a pool thread for minutes and stall every other
+    /// call on the connection. Concurrent so calls don't queue behind each other.
+    private static let ioQueue = DispatchQueue(label: "app.alp.Alp.gpg-io", attributes: .concurrent)
+
+    /// A write to a pipe whose reader already exited (gpg rejecting its input
+    /// early) must surface as EPIPE, not kill the helper with SIGPIPE.
+    private static let ignoreSIGPIPE: Void = { signal(SIGPIPE, SIG_IGN) }()
 
     /// Raw runner returning stdout, stderr, and exit code without throwing on non-zero exit.
     func runGPGRaw(_ args: [String],
@@ -131,32 +145,49 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         guard !gpgPath.isEmpty, FileManager.default.isExecutableFile(atPath: gpgPath) else {
             throw GPGError.gpgNotFound
         }
+        return try await Self.execute(path: gpgPath, args: args, input: input, timeout: timeout)
+    }
 
+    /// Runs `path` off the cooperative pool and bridges the result back.
+    static func execute(
+        path: String,
+        args: [String],
+        input: Data?,
+        timeout: TimeInterval,
+    ) async throws -> (stdout: Data, stderr: Data, exitCode: Int32) {
+        try await withCheckedThrowingContinuation { continuation in
+            ioQueue.async {
+                continuation.resume(with: Result {
+                    try executeBlocking(path: path, args: args, input: input, timeout: timeout)
+                })
+            }
+        }
+    }
+
+    private static func executeBlocking(
+        path: String,
+        args: [String],
+        input: Data?,
+        timeout: TimeInterval,
+    ) throws -> (stdout: Data, stderr: Data, exitCode: Int32) {
+        _ = ignoreSIGPIPE
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: gpgPath)
+        process.executableURL = URL(fileURLWithPath: path)
         process.arguments = args
-        process.environment = Self.sanitizedEnvironment()
+        process.environment = sanitizedEnvironment()
 
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
+        let stdinPipe = input == nil ? nil : Pipe()
+        process.standardInput = stdinPipe
+        try process.run()
 
-        if let input {
-            let stdinPipe = Pipe()
-            process.standardInput = stdinPipe
-            try process.run()
-            stdinPipe.fileHandleForWriting.write(input)
-            stdinPipe.fileHandleForWriting.closeFile()
-        } else {
-            try process.run()
-        }
-
-        // Watchdog: SIGTERM at `timeout`, then SIGKILL 5 s later. Terminating
-        // the process closes its pipes, which unblocks the readDataToEndOfFile
-        // calls below — otherwise a gpg waiting on a stuck pinentry produces no
+        // Watchdog first: SIGTERM at `timeout`, then SIGKILL 5 s later.
+        // Terminating the process closes its pipes, which unblocks the reads
+        // below — otherwise a gpg waiting on a stuck pinentry produces no
         // output and the read blocks until the (never-arriving) exit.
-        let watchdogQueue = Self.watchdogQueue
         nonisolated(unsafe) var didTimeOut = false
         let terminateItem = DispatchWorkItem {
             if process.isRunning {
@@ -171,13 +202,24 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         watchdogQueue.asyncAfter(deadline: .now() + timeout, execute: terminateItem)
         watchdogQueue.asyncAfter(deadline: .now() + timeout + 5, execute: killItem)
 
-        // Read both pipes concurrently to avoid deadlock when either pipe's
-        // OS buffer (~64 KB) fills while the other is still being written.
-        let stderrQueue = DispatchQueue(label: "app.alp.Alp.stderr-reader")
+        // stdin, stdout and stderr all move concurrently: gpg starts emitting
+        // output long before it has consumed all of its input, so writing
+        // everything first deadlocks as soon as either pipe buffer (~64 KB) fills.
+        let group = DispatchGroup()
         nonisolated(unsafe) var stderrData = Data()
-        stderrQueue.async { stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile() }
+        DispatchQueue.global().async(group: group) {
+            stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+        }
+        if let input, let stdinPipe {
+            DispatchQueue.global().async(group: group) {
+                // EPIPE means gpg stopped reading (it failed early); its exit
+                // status and stderr carry the real error.
+                try? stdinPipe.fileHandleForWriting.write(contentsOf: input)
+                try? stdinPipe.fileHandleForWriting.close()
+            }
+        }
         let stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-        stderrQueue.sync {} // barrier — wait for stderr read to finish
+        group.wait()
 
         process.waitUntilExit()
         terminateItem.cancel()
@@ -208,11 +250,12 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         _ data: Data,
         _ recipients: [String],
         _ signer: String?,
+        hidden: [String] = [],
     ) async throws -> Data {
         if let signer, !Self.isValidFingerprint(signer) {
             throw GPGError.encodingError("invalid signer fingerprint")
         }
-        for fp in recipients {
+        for fp in recipients + hidden {
             guard Self.isValidFingerprint(fp) else {
                 throw GPGError.encodingError("invalid recipient fingerprint")
             }
@@ -227,6 +270,9 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         }
         for fp in recipients {
             args += ["--recipient", fp]
+        }
+        for fp in hidden {
+            args += ["--hidden-recipient", fp]
         }
         args += ["--output", "-"]
         return try await runGPG(args, input: data)
@@ -277,12 +323,8 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
     /// and maps it to the RFC 3156 micalg name. Format:
     ///   [GNUPG:] SIG_CREATED <type> <pubkey_algo> <hash_algo> <class> <timestamp> <keyfpr>
     static func parseMicalg(from statusText: String) -> String? {
-        for line in statusText.components(separatedBy: "\n") {
-            let parts = line.components(separatedBy: " ")
-            guard let idx = parts.firstIndex(of: "SIG_CREATED"),
-                  parts.count > idx + 3,
-                  let algoNum = Int(parts[idx + 3])
-            else { continue }
+        for (keyword, args) in statusRecords(statusText) where keyword == "SIG_CREATED" {
+            guard args.count > 2, let algoNum = Int(args[2]) else { continue }
             switch algoNum {
             case 2: return "pgp-sha1"
             case 8: return "pgp-sha256"
@@ -303,15 +345,9 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
     /// present (e.g., gpg emitted IMPORT_PROBLEM instead) — callers should
     /// treat nil as a parse failure and inspect stderr directly.
     static func parseImportResult(from statusText: String) -> GPGImportResult? {
-        for rawLine in statusText.components(separatedBy: "\n") {
-            let line = rawLine.trimmingCharacters(in: .init(charactersIn: "\r"))
-            let parts = line.split(whereSeparator: \.isWhitespace).map(String.init)
-            guard let idx = parts.firstIndex(of: "IMPORT_OK"),
-                  parts.count > idx + 2,
-                  let reason = Int(parts[idx + 1])
-            else { continue }
-            let fingerprint = parts[idx + 2]
-            guard fingerprint.count == 40, fingerprint.allSatisfy(\.isHexDigit) else { continue }
+        for (keyword, args) in statusRecords(statusText) where keyword == "IMPORT_OK" {
+            guard args.count > 1, let reason = Int(args[0]), isValidFingerprint(args[1]) else { continue }
+            let fingerprint = args[1]
             // Bits ≥ 16 (e.g., 16 = contains secret key, 32 = contains sub secret)
             // are intentionally ignored; Alp only imports public key material.
             return GPGImportResult(
@@ -548,76 +584,85 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         _ = try await runGPG(args)
     }
 
-    func _revokeSubkey(
-        _ fingerprint: String,
-        subkeyIndex: Int,
-        reasonCode: Int,
-    ) async throws {
+    /// Re-lists `fingerprint` and checks that every wanted subkey is really one
+    /// of its subkeys. Returns them upper-cased and deduplicated. Callers hold
+    /// a copy of the key that can be stale, so the subkeys are named by
+    /// fingerprint and verified here against the keyring as it is right now.
+    func resolveSubkeys(of fingerprint: String, wanted: [String]) async throws -> [String] {
         guard Self.isValidFingerprint(fingerprint) else {
             throw GPGError.encodingError("invalid fingerprint")
         }
-        guard subkeyIndex >= 1, subkeyIndex <= 50 else {
-            throw GPGError.encodingError("subkeyIndex must be a positive number ≤ 50")
+        for fp in wanted {
+            guard Self.isValidFingerprint(fp) else {
+                throw GPGError.encodingError("invalid subkey fingerprint")
+            }
         }
-        guard (0 ... 3).contains(reasonCode) else {
-            throw GPGError.encodingError("reasonCode must be 0..3")
+        let listing = try await runGPG(["--list-keys", "--with-colons", "--with-fingerprint", fingerprint])
+        let keys = parseColonKeyListing(String(data: listing, encoding: .utf8) ?? "")
+        guard let key = keys.first(where: { $0.fingerprint.caseInsensitiveCompare(fingerprint) == .orderedSame }) else {
+            throw GPGError.encodingError("key not found")
         }
-        // gpg's `key <n>` command is 1-based on subkeys, so we feed the
-        // user's index unchanged. revkey then prompts: y → reason code →
-        // empty description → y final confirm → save.
-        let commands = "key \(subkeyIndex)\nrevkey\ny\n\(reasonCode)\n\ny\nsave\n"
+        let known = Set(key.subkeys.map { $0.fingerprint.uppercased() })
+        var seen = Set<String>()
+        var resolved: [String] = []
+        for fp in wanted.map({ $0.uppercased() }) {
+            guard known.contains(fp) else {
+                throw GPGError.encodingError("subkey not found on this key")
+            }
+            if seen.insert(fp).inserted {
+                resolved.append(fp)
+            }
+        }
+        return resolved
+    }
+
+    /// Runs `gpg --edit-key` with the given menu commands. `key <fingerprint>`
+    /// selects a subkey by fingerprint, which gpg matches exactly, so there is
+    /// no positional index to go stale between listing and editing.
+    private func editKey(_ fingerprint: String, commands: String) async throws {
         let args = [
             "--no-tty",
             "--command-fd", "0", "--status-fd", "2",
             "--edit-key", fingerprint,
         ]
         _ = try await runGPG(args, input: Data(commands.utf8))
+    }
+
+    func _revokeSubkey(
+        _ fingerprint: String,
+        subkeyFingerprint: String,
+        reasonCode: Int,
+    ) async throws {
+        guard (0 ... 3).contains(reasonCode) else {
+            throw GPGError.encodingError("reasonCode must be 0..3")
+        }
+        let subkeys = try await resolveSubkeys(of: fingerprint, wanted: [subkeyFingerprint])
+        // revkey then prompts: y → reason code → empty description → y final
+        // confirm → save.
+        try await editKey(fingerprint, commands: "key \(subkeys[0])\nrevkey\ny\n\(reasonCode)\n\ny\nsave\n")
     }
 
     func _deleteSubkey(
         _ fingerprint: String,
-        subkeyIndex: Int,
+        subkeyFingerprint: String,
     ) async throws {
-        guard Self.isValidFingerprint(fingerprint) else {
-            throw GPGError.encodingError("invalid fingerprint")
-        }
-        guard subkeyIndex >= 1, subkeyIndex <= 50 else {
-            throw GPGError.encodingError("subkeyIndex must be a positive number ≤ 50")
-        }
-        // delkey: select subkey, delkey, y to confirm, save.
-        let commands = "key \(subkeyIndex)\ndelkey\ny\nsave\n"
-        let args = [
-            "--no-tty",
-            "--command-fd", "0", "--status-fd", "2",
-            "--edit-key", fingerprint,
-        ]
-        _ = try await runGPG(args, input: Data(commands.utf8))
+        try await _deleteSubkeys(fingerprint, subkeyFingerprints: [subkeyFingerprint])
     }
 
     func _deleteSubkeys(
         _ fingerprint: String,
-        subkeyIndices: [Int],
+        subkeyFingerprints: [String],
     ) async throws {
         guard Self.isValidFingerprint(fingerprint) else {
             throw GPGError.encodingError("invalid fingerprint")
         }
-        guard !subkeyIndices.isEmpty else { return }
-        for index in subkeyIndices {
-            guard index >= 1, index <= 50 else {
-                throw GPGError.encodingError("subkey indices must be 1..50")
-            }
-        }
-        // gpg --edit-key: each `key <n>` selects an additional subkey;
-        // delkey then removes every selected subkey in one go. y confirms,
-        // save persists. Single pinentry prompt for the whole batch.
-        let selectLines = subkeyIndices.map { "key \($0)" }.joined(separator: "\n")
-        let commands = "\(selectLines)\ndelkey\ny\nsave\n"
-        let args = [
-            "--no-tty",
-            "--command-fd", "0", "--status-fd", "2",
-            "--edit-key", fingerprint,
-        ]
-        _ = try await runGPG(args, input: Data(commands.utf8))
+        guard !subkeyFingerprints.isEmpty else { return }
+        let subkeys = try await resolveSubkeys(of: fingerprint, wanted: subkeyFingerprints)
+        // Each `key <fpr>` selects one more subkey; delkey then removes every
+        // selected subkey in one go. y confirms, save persists. Single
+        // pinentry prompt for the whole batch.
+        let selectLines = subkeys.map { "key \($0)" }.joined(separator: "\n")
+        try await editKey(fingerprint, commands: "\(selectLines)\ndelkey\ny\nsave\n")
     }
 
     func _addUserID(
@@ -655,24 +700,28 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         _ = try await runGPG(args, input: Data(commands.utf8))
     }
 
-    func _revokeUserID(_ fingerprint: String, uidIndex: Int) async throws {
+    func _revokeUserID(_ fingerprint: String, uidIndex: Int, expectedUserID: String) async throws {
         guard Self.isValidFingerprint(fingerprint) else {
             throw GPGError.encodingError("invalid fingerprint")
         }
         guard uidIndex >= 1, uidIndex <= 50 else {
             throw GPGError.encodingError("uidIndex must be a positive number ≤ 50")
         }
+        // The caller's index comes from a copy of the key that may be stale:
+        // confirm the live keyring still has the UID the user chose there.
+        let listing = try await runGPG(["--list-keys", "--with-colons", "--with-fingerprint", fingerprint])
+        let keys = parseColonKeyListing(String(data: listing, encoding: .utf8) ?? "")
+        guard let key = keys.first(where: { $0.fingerprint.caseInsensitiveCompare(fingerprint) == .orderedSame }),
+              key.userIDs.indices.contains(uidIndex - 1),
+              key.userIDs[uidIndex - 1] == expectedUserID
+        else {
+            throw GPGError.encodingError("user ID list changed; reload the key and try again")
+        }
         // uid <n> selects, revuid revokes, y confirms, 4 = "User ID is no
         // longer valid" reason code, empty description, y final confirm,
         // save persists. The reason number tracks RFC 4880 §5.2.3.23 too —
         // 4 maps to "user id no longer valid" in gpg's revuid prompt.
-        let commands = "uid \(uidIndex)\nrevuid\ny\n4\n\ny\nsave\n"
-        let args = [
-            "--no-tty",
-            "--command-fd", "0", "--status-fd", "2",
-            "--edit-key", fingerprint,
-        ]
-        _ = try await runGPG(args, input: Data(commands.utf8))
+        try await editKey(fingerprint, commands: "uid \(uidIndex)\nrevuid\ny\n4\n\ny\nsave\n")
     }
 
     func _signKey(
@@ -821,14 +870,9 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
     /// Format: `[GNUPG:] KEY_CREATED <type> <fingerprint> [handle]`.
     /// Type is `B` (both primary+sub), `P` (primary only), or `S` (sub).
     static func parseKeyCreatedFingerprint(from statusText: String) -> String? {
-        for rawLine in statusText.components(separatedBy: "\n") {
-            let parts = rawLine.split(whereSeparator: \.isWhitespace).map(String.init)
-            guard let idx = parts.firstIndex(of: "KEY_CREATED"),
-                  parts.count > idx + 2
-            else { continue }
-            let fingerprint = parts[idx + 2]
-            if fingerprint.count == 40, fingerprint.allSatisfy(\.isHexDigit) {
-                return fingerprint
+        for (keyword, args) in statusRecords(statusText) where keyword == "KEY_CREATED" {
+            if args.count > 1, isValidFingerprint(args[1]) {
+                return args[1]
             }
         }
         return nil
@@ -845,14 +889,31 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
             let keys = parseColonKeyListing(text)
             // gpg `--list-keys <email>` matches UID SUBSTRINGS, so a query for
             // "bob@x.com" also matches a key whose UID is "bob@x.com.evil". Pick
-            // only a key that carries an EXACT (case-insensitive) UID address —
-            // otherwise we would silently encrypt to an attacker's look-alike
-            // key. `GPGKeyInfo.emails` is already lowercased.
+            // only a key that carries an EXACT (case-insensitive) live UID
+            // address — otherwise we would silently encrypt to an attacker's
+            // look-alike key. `GPGKeyInfo.emails` is already lowercased and
+            // skips revoked UIDs. Revoked / expired / disabled keys and keys
+            // that cannot encrypt are not candidates at all: gpg would refuse
+            // them, and listing order must not decide which key wins.
             let target = email.lowercased()
-            guard let match = keys.first(where: { $0.emails.contains(target) }) else {
+            let candidates = keys.filter { $0.isUsable && $0.canEncrypt && $0.emails.contains(target) }
+            switch candidates.count {
+            case 0:
                 return (false, nil)
+            case 1:
+                return (true, candidates[0].fingerprint)
+            default:
+                // Several usable keys claim this address. Take one only if
+                // exactly one has a fully/ultimately valid UID for it (the
+                // user signed or owns it); never pick by position.
+                let trusted = candidates.filter {
+                    !Set($0.uidValidity(forEmail: target)).isDisjoint(with: ["f", "u"])
+                }
+                guard trusted.count == 1 else {
+                    throw GPGError.ambiguousRecipient(email)
+                }
+                return (true, trusted[0].fingerprint)
             }
-            return (true, match.fingerprint)
         } catch GPGError.processError {
             return (false, nil)
         }
@@ -867,7 +928,7 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         return "\(home)/Library/Application Support/Alp/pinentry"
     }
 
-    private static var gpgAgentConfPath: String {
+    static var gpgAgentConfPath: String {
         "\(NSHomeDirectory())/.gnupg/gpg-agent.conf"
     }
 
@@ -894,26 +955,65 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         _readPinentryProgram() == Self.pinentryShimPath
     }
 
-    /// Writes the shim script (POSIX shell, Spotlight-resolves the app
-    /// bundle so app moves don't break the reference), edits
-    /// gpg-agent.conf, and restarts gpg-agent.
-    func _installAlpPinentry(bundlePath: String) async throws {
-        guard Self.isValidBundlePathForShim(bundlePath) else {
-            throw GPGError.encodingError("invalid bundle path")
+    /// Marker under which the user's own `pinentry-program` line is kept in
+    /// gpg-agent.conf while ours is active, so uninstall can put it back.
+    private static let previousPinentryMarker = "# alp-previous-pinentry: "
+
+    /// Path of the Alp.app this helper is embedded in, derived from the
+    /// helper's own location (`Alp.app/Contents/MacOS/AlpHelper`) — never from
+    /// anything a caller sends. Nil when the helper is not running from inside
+    /// an app bundle.
+    static func embeddingAppBundlePath(helperExecutable: URL? = Bundle.main.executableURL) -> String? {
+        guard let helperExecutable else { return nil }
+        let app = helperExecutable.resolvingSymlinksInPath()
+            .deletingLastPathComponent() // MacOS
+            .deletingLastPathComponent() // Contents
+            .deletingLastPathComponent() // Alp.app
+        return isValidBundlePathForShim(app.path) ? app.path : nil
+    }
+
+    /// True when `url` is a code-signed binary satisfying `requirement`.
+    static func isSigned(_ url: URL, requirement: String) -> Bool {
+        var code: SecStaticCode?
+        var req: SecRequirement?
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code,
+              SecRequirementCreateWithString(requirement as CFString, [], &req) == errSecSuccess, let req
+        else { return false }
+        return SecStaticCodeCheckValidity(code, [], req) == errSecSuccess
+    }
+
+    /// Writes the shim script (POSIX shell), edits gpg-agent.conf, and restarts
+    /// gpg-agent. The shim execs `<bundle>/Contents/Helpers/AlpPinentry`, and
+    /// every passphrase flows through that binary, so it is refused unless it
+    /// sits inside the app bundle and carries our team's signature. There is
+    /// deliberately no search for the app elsewhere: if Alp.app moves, the shim
+    /// fails and the app's pinentry health check prompts a reinstall.
+    func _installAlpPinentry(appBundlePath: String?) async throws {
+        guard let appBundlePath, Self.isValidBundlePathForShim(appBundlePath) else {
+            throw GPGError.encodingError("helper is not running from inside Alp.app")
         }
+        let appURL = URL(fileURLWithPath: appBundlePath).resolvingSymlinksInPath()
+        let pinentry = appURL.appendingPathComponent("Contents/Helpers/AlpPinentry").resolvingSymlinksInPath()
+        guard Self.isValidBundlePathForShim(appURL.path),
+              pinentry.path.hasPrefix(appURL.path + "/"),
+              Self.isValidAbsolutePath(pinentry.path), !pinentry.path.contains(where: { "\"$\\`'".contains($0) }),
+              FileManager.default.isExecutableFile(atPath: pinentry.path),
+              Self.isSigned(pinentry, requirement: BuildConfig.pinentryRequirement)
+        else {
+            throw GPGError.encodingError("bundled AlpPinentry failed its code-signature check")
+        }
+        // The shim re-checks the signature on every launch: the binary could
+        // be swapped after install.
         let shimContent = """
         #!/bin/sh
-        # Alp Pinentry shim. gpg-agent invokes this; we resolve the current
-        # Alp.app bundle via Spotlight (so app moves keep working) and
-        # exec its embedded AlpPinentry binary.
-        APP_BUNDLE="\(bundlePath)"
-        if [ ! -x "$APP_BUNDLE/Contents/Helpers/AlpPinentry" ]; then
-            FOUND=$(/usr/bin/mdfind 'kMDItemCFBundleIdentifier == "app.alp.Alp"' | head -1)
-            if [ -n "$FOUND" ]; then
-                APP_BUNDLE="$FOUND"
-            fi
-        fi
-        exec "$APP_BUNDLE/Contents/Helpers/AlpPinentry" "$@"
+        # Alp Pinentry shim. gpg-agent invokes this and every passphrase flows
+        # through the program it execs, so it is verified on each launch.
+        PINENTRY="\(pinentry.path)"
+        /usr/bin/codesign --verify -R='\(BuildConfig.pinentryRequirement)' "$PINENTRY" 2>/dev/null || {
+            echo "ERR 83886179 AlpPinentry failed its code-signature check"
+            exit 1
+        }
+        exec "$PINENTRY" "$@"
         """
         let shimPath = Self.pinentryShimPath
         let shimDir = (shimPath as NSString).deletingLastPathComponent
@@ -927,20 +1027,21 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
             [.posixPermissions: 0o755], ofItemAtPath: shimPath,
         )
         try Self.upsertPinentryProgram(shimPath)
-        try await Self.restartGpgAgent()
+        try await restartGpgAgent()
     }
 
-    /// Strip the `pinentry-program` line and restart gpg-agent. Leaves
-    /// the shim file in place for re-enable.
+    /// Put the user's previous `pinentry-program` line back (or drop ours when
+    /// there was none) and restart gpg-agent. Leaves the shim file in place
+    /// for re-enable.
     func _uninstallAlpPinentry() async throws {
         try Self.removePinentryProgram()
-        try await Self.restartGpgAgent()
+        try await restartGpgAgent()
     }
 
-    /// Adds or replaces the `pinentry-program` directive in
-    /// gpg-agent.conf. Creates the file if it doesn't exist.
-    private static func upsertPinentryProgram(_ path: String) throws {
-        let conf = gpgAgentConfPath
+    /// Points `pinentry-program` at `path` in gpg-agent.conf, creating the file
+    /// if needed. A different existing directive is kept as a marker comment
+    /// rather than overwritten.
+    static func upsertPinentryProgram(_ path: String, conf: String = gpgAgentConfPath) throws {
         let confDir = (conf as NSString).deletingLastPathComponent
         try FileManager.default.createDirectory(
             atPath: confDir,
@@ -949,21 +1050,27 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         )
         let existing = (try? String(contentsOfFile: conf, encoding: .utf8)) ?? ""
         var lines = existing.components(separatedBy: "\n")
-        var replaced = false
-        for index in lines.indices {
-            let trimmed = lines[index].trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("pinentry-program") {
-                lines[index] = "pinentry-program \(path)"
-                replaced = true
-                break
+        let ours = "pinentry-program \(path)"
+        if let index = lines
+            .firstIndex(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("pinentry-program") })
+        {
+            let current = lines[index].trimmingCharacters(in: .whitespaces)
+            // Only stash a genuinely different program, and never overwrite a
+            // marker from an earlier install.
+            let alreadyStashed = lines.contains { $0.hasPrefix(previousPinentryMarker) }
+            if current != ours, !alreadyStashed {
+                lines.insert(previousPinentryMarker + current.dropFirst("pinentry-program".count)
+                    .trimmingCharacters(in: .whitespaces), at: index)
+                lines[index + 1] = ours
+            } else {
+                lines[index] = ours
             }
-        }
-        if !replaced {
+        } else {
             // Drop trailing blank line, then append + restore one.
             while lines.last == "" {
                 lines.removeLast()
             }
-            lines.append("pinentry-program \(path)")
+            lines.append(ours)
             lines.append("")
         }
         try lines.joined(separator: "\n").write(
@@ -971,35 +1078,40 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         )
     }
 
-    private static func removePinentryProgram() throws {
-        let conf = gpgAgentConfPath
+    static func removePinentryProgram(conf: String = gpgAgentConfPath) throws {
         guard let existing = try? String(contentsOfFile: conf, encoding: .utf8) else {
             return
         }
-        let lines = existing.components(separatedBy: "\n").filter { line in
-            !line.trimmingCharacters(in: .whitespaces).hasPrefix("pinentry-program")
+        var lines: [String] = []
+        for line in existing.components(separatedBy: "\n") {
+            if line.hasPrefix(previousPinentryMarker) {
+                let previous = line.dropFirst(previousPinentryMarker.count).trimmingCharacters(in: .whitespaces)
+                if !previous.isEmpty {
+                    lines.append("pinentry-program \(previous)")
+                }
+            } else if !line.trimmingCharacters(in: .whitespaces).hasPrefix("pinentry-program") {
+                lines.append(line)
+            }
         }
         try lines.joined(separator: "\n").write(
             toFile: conf, atomically: true, encoding: .utf8,
         )
     }
 
-    private static func restartGpgAgent() async throws {
+    /// `gpgconf` ships next to `gpg`; resolving it from PATH could pick up an
+    /// unrelated binary.
+    private var gpgconfPath: String {
+        URL(fileURLWithPath: gpgPath).deletingLastPathComponent().appendingPathComponent("gpgconf").path
+    }
+
+    private func restartGpgAgent() async throws {
         // `gpgconf --kill gpg-agent` is the documented way to force a
         // reload of gpg-agent.conf. The next gpg invocation respawns it.
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["gpgconf", "--kill", "gpg-agent"]
-        process.environment = sanitizedEnvironment()
-        let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
-        process.standardOutput = stdoutPipe
-        process.standardError = stderrPipe
-        try process.run()
-        process.waitUntilExit()
+        guard !gpgPath.isEmpty else { return }
         // We don't check exit status — gpgconf returns non-zero when
         // gpg-agent isn't running, which is fine: the next gpg call
         // will spawn a fresh one with the new conf.
+        _ = try await Self.execute(path: gpgconfPath, args: ["--kill", "gpg-agent"], input: nil, timeout: 30)
     }
 
     // MARK: – Health check
@@ -1035,8 +1147,13 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
 
         // 3. gpg-agent
         if found {
-            let agentCheck = try? await runProcess("/usr/bin/env", args: ["gpgconf", "--check-programs"])
-            if let data = agentCheck, let text = String(data: data, encoding: .utf8) {
+            let agentCheck = try? await Self.execute(
+                path: gpgconfPath,
+                args: ["--check-programs"],
+                input: nil,
+                timeout: 30,
+            )
+            if let data = agentCheck?.stdout, let text = String(data: data, encoding: .utf8) {
                 status.agentRunning = text.contains("gpg-agent") && !text.contains(":0:")
             }
             // Fallback: just check the socket exists
@@ -1121,27 +1238,17 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         return String(firstLine[match])
     }
 
-    /// Run an arbitrary process and return stdout.
-    private func runProcess(_ path: String, args: [String]) async throws -> Data {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: path)
-        process.arguments = args
-        process.environment = Self.sanitizedEnvironment()
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        // Drain stderr to /dev/null so a full 64 KB buffer can't block the
-        // process while we're still reading stdout.
-        process.standardError = Pipe()
-        try process.run()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        if let errPipe = process.standardError as? Pipe {
-            _ = errPipe.fileHandleForReading.readDataToEndOfFile()
-        }
-        process.waitUntilExit()
-        return data
-    }
-
     // MARK: – Helpers
+
+    /// Exit 0 alone is not proof of decryption: gpg also exits 0 for input that
+    /// was merely signed, or whose integrity check it only warned about.
+    /// `DECRYPTION_OKAY` is the status gpg prints once the (MDC/AEAD-checked)
+    /// message decrypted cleanly.
+    static func requireDecryptionOkay(_ statusText: String) throws {
+        guard statusRecords(statusText).contains(where: { $0.keyword == "DECRYPTION_OKAY" }) else {
+            throw GPGError.decryptionFailed("gpg did not confirm a successful decryption")
+        }
+    }
 
     /// Run gpg and capture stdout (plaintext) while parsing status-fd on stderr (signer info).
     private func runGPGWithStatus(
@@ -1153,6 +1260,7 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         guard exitCode == 0 else {
             throw GPGError.processError(exitCode: exitCode, stderr: stderrText)
         }
+        try Self.requireDecryptionOkay(stderrText)
 
         // Only surface a signer for a fully-valid (GOODSIG) inner signature.
         // A decrypted-but-signed message whose signature is from a revoked or
@@ -1169,18 +1277,21 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
     nonisolated func encrypt(
         data: Data,
         recipientFingerprints: [String],
+        hiddenRecipientFingerprints: [String],
         signingFingerprint: String?,
         reply: @escaping @Sendable (Data?, NSError?) -> Void,
     ) {
         guard data.count <= Self.maxPayloadSize else {
             reply(nil, GPGError.encodingError("payload too large").asNSError); return
         }
-        guard recipientFingerprints.count <= Self.maxRecipients else {
+        guard recipientFingerprints.count + hiddenRecipientFingerprints.count <= Self.maxRecipients else {
             reply(nil, GPGError.encodingError("too many recipients").asNSError); return
         }
         Task {
             do {
-                let result = try await self._encrypt(data, recipientFingerprints, signingFingerprint)
+                let result = try await self._encrypt(
+                    data, recipientFingerprints, signingFingerprint, hidden: hiddenRecipientFingerprints,
+                )
                 reply(result, nil)
             } catch let e as GPGError {
                 reply(nil, e.asNSError)
@@ -1234,7 +1345,7 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         signatureData: Data?,
         reply: @escaping @Sendable (Bool, String?, String?, NSError?) -> Void,
     ) {
-        guard data.count <= Self.maxPayloadSize else {
+        guard data.count <= Self.maxPayloadSize, (signatureData?.count ?? 0) <= Self.maxSignatureSize else {
             reply(false, nil, nil, GPGError.encodingError("payload too large").asNSError); return
         }
         Task {
@@ -1358,13 +1469,10 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         }
     }
 
-    nonisolated func installAlpPinentry(
-        bundlePath: String,
-        reply: @escaping @Sendable (NSError?) -> Void,
-    ) {
+    nonisolated func installAlpPinentry(reply: @escaping @Sendable (NSError?) -> Void) {
         Task {
             do {
-                try await self._installAlpPinentry(bundlePath: bundlePath)
+                try await self._installAlpPinentry(appBundlePath: Self.embeddingAppBundlePath())
                 reply(nil)
             } catch let e as GPGError {
                 reply(e.asNSError)
@@ -1499,7 +1607,7 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
 
     nonisolated func revokeSubkey(
         fingerprint: String,
-        subkeyIndex: Int,
+        subkeyFingerprint: String,
         reasonCode: Int,
         reply: @escaping @Sendable (NSError?) -> Void,
     ) {
@@ -1507,7 +1615,7 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
             do {
                 try await self._revokeSubkey(
                     fingerprint,
-                    subkeyIndex: subkeyIndex,
+                    subkeyFingerprint: subkeyFingerprint,
                     reasonCode: reasonCode,
                 )
                 reply(nil)
@@ -1521,12 +1629,12 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
 
     nonisolated func deleteSubkey(
         fingerprint: String,
-        subkeyIndex: Int,
+        subkeyFingerprint: String,
         reply: @escaping @Sendable (NSError?) -> Void,
     ) {
         Task {
             do {
-                try await self._deleteSubkey(fingerprint, subkeyIndex: subkeyIndex)
+                try await self._deleteSubkey(fingerprint, subkeyFingerprint: subkeyFingerprint)
                 reply(nil)
             } catch let e as GPGError {
                 reply(e.asNSError)
@@ -1538,13 +1646,12 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
 
     nonisolated func deleteSubkeys(
         fingerprint: String,
-        subkeyIndices: [NSNumber],
+        subkeyFingerprints: [String],
         reply: @escaping @Sendable (NSError?) -> Void,
     ) {
         Task {
             do {
-                let ints = subkeyIndices.map(\.intValue)
-                try await self._deleteSubkeys(fingerprint, subkeyIndices: ints)
+                try await self._deleteSubkeys(fingerprint, subkeyFingerprints: subkeyFingerprints)
                 reply(nil)
             } catch let e as GPGError {
                 reply(e.asNSError)
@@ -1581,11 +1688,12 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
     nonisolated func revokeUserID(
         fingerprint: String,
         uidIndex: Int,
+        expectedUserID: String,
         reply: @escaping @Sendable (NSError?) -> Void,
     ) {
         Task {
             do {
-                try await self._revokeUserID(fingerprint, uidIndex: uidIndex)
+                try await self._revokeUserID(fingerprint, uidIndex: uidIndex, expectedUserID: expectedUserID)
                 reply(nil)
             } catch let e as GPGError {
                 reply(e.asNSError)

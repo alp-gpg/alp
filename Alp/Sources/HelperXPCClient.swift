@@ -15,78 +15,36 @@ final class HelperXPCClient: @unchecked Sendable {
 
     private init() {}
 
+    private typealias Proxy = any GPGHelperProtocol
+
     /// Forwards to the shared connection. See `HelperConnection.call`.
     private func call<T: Sendable>(
         timeout: TimeInterval = HelperConnection.callTimeout,
-        _ body: @Sendable (any GPGHelperProtocol, @escaping @Sendable (Result<T, any Error>) -> Void) -> Void,
+        _ body: @Sendable (Proxy, @escaping @Sendable (Result<T, any Error>) -> Void) -> Void,
     ) async throws -> T {
         try await conn.call(timeout: timeout, body)
     }
 
-    func listAllKeys() async throws -> [GPGKeyInfo] {
-        try await call { proxy, resume in
-            proxy.listAllKeys { dataList, error in
-                if let error {
-                    resume(.failure(error))
-                } else {
-                    resume(.success(Self.decodeKeys(dataList)))
-                }
+    /// For helper methods whose reply is just `(NSError?)`.
+    private func callVoid(
+        timeout: TimeInterval = HelperConnection.callTimeout,
+        _ body: @Sendable (Proxy, @escaping @Sendable (NSError?) -> Void) -> Void,
+    ) async throws {
+        let _: Bool = try await call(timeout: timeout) { proxy, resume in
+            body(proxy) { error in
+                resume(error.map { .failure($0) } ?? .success(true))
             }
         }
     }
 
-    struct PinentryConfig {
-        /// Path written in `~/.gnupg/gpg-agent.conf`, or nil when no
-        /// `pinentry-program` directive is present.
-        let configuredPath: String?
-        /// True when the configured path equals the Alp shim location.
-        let isAlpPinentry: Bool
-    }
-
-    func pinentryConfigStatus() async throws -> PinentryConfig {
-        try await call { proxy, resume in
-            proxy.pinentryConfigStatus { path, isAlp, error in
-                if let error {
-                    resume(.failure(error))
-                } else {
-                    resume(.success(PinentryConfig(configuredPath: path, isAlpPinentry: isAlp)))
-                }
-            }
-        }
-    }
-
-    func installAlpPinentry(bundlePath: String) async throws {
-        let _: Bool = try await call { proxy, resume in
-            proxy.installAlpPinentry(bundlePath: bundlePath) { error in
-                if let error {
-                    resume(.failure(error))
-                } else {
-                    resume(.success(true))
-                }
-            }
-        }
-    }
-
-    func uninstallAlpPinentry() async throws {
-        let _: Bool = try await call { proxy, resume in
-            proxy.uninstallAlpPinentry { error in
-                if let error {
-                    resume(.failure(error))
-                } else {
-                    resume(.success(true))
-                }
-            }
-        }
-    }
-
-    /// Produce a passphrase-protected backup bundle for a key. The
-    /// helper drives two pinentry prompts: secret-key passphrase to
-    /// export, then archive passphrase to symmetric-encrypt the
-    /// bundle. Returns the armored bundle bytes for the caller to
-    /// write to disk. Long timeout because two pinentry prompts.
-    func backupKey(fingerprint: String) async throws -> Data {
-        try await call(timeout: Self.interactiveCallTimeout) { proxy, resume in
-            proxy.backupKey(fingerprint: fingerprint) { data, error in
+    /// For helper methods whose reply is `(Data?, NSError?)`; a nil payload
+    /// without an error is treated as the helper being unavailable.
+    private func callData(
+        timeout: TimeInterval = HelperConnection.callTimeout,
+        _ body: @Sendable (Proxy, @escaping @Sendable (Data?, NSError?) -> Void) -> Void,
+    ) async throws -> Data {
+        try await call(timeout: timeout) { proxy, resume in
+            body(proxy) { data, error in
                 if let error {
                     resume(.failure(error))
                 } else if let data {
@@ -98,36 +56,12 @@ final class HelperXPCClient: @unchecked Sendable {
         }
     }
 
-    /// Decrypt + import the bundle at `bundlePath`. Returns the
-    /// fingerprints of every key the import touched. Long timeout —
-    /// pinentry collects the archive passphrase.
-    func restoreBackup(bundlePath: String) async throws -> [String] {
-        try await call(timeout: Self.interactiveCallTimeout) { proxy, resume in
-            proxy.restoreBackup(bundlePath: bundlePath) { fps, error in
-                if let error {
-                    resume(.failure(error))
-                } else {
-                    resume(.success(fps ?? []))
-                }
-            }
-        }
-    }
+    // MARK: – Keys
 
-    func checkHealth() async throws -> GPGHealthStatus {
+    func listAllKeys() async throws -> [GPGKeyInfo] {
         try await call { proxy, resume in
-            proxy.checkHealth { data, error in
-                if let error {
-                    resume(.failure(error))
-                } else if let data {
-                    do {
-                        let status = try JSONDecoder().decode(GPGHealthStatus.self, from: data)
-                        resume(.success(status))
-                    } catch {
-                        resume(.failure(error))
-                    }
-                } else {
-                    resume(.failure(GPGError.xpcUnavailable))
-                }
+            proxy.listAllKeys { dataList, error in
+                resume(error.map { .failure($0) } ?? Result { try Self.decodeKeys(dataList) })
             }
         }
     }
@@ -137,11 +71,7 @@ final class HelperXPCClient: @unchecked Sendable {
     func previewKey(_ armoredKey: Data) async throws -> [GPGKeyInfo] {
         try await call { proxy, resume in
             proxy.previewKey(armoredKey: armoredKey) { dataList, error in
-                if let error {
-                    resume(.failure(error))
-                } else {
-                    resume(.success(Self.decodeKeys(dataList)))
-                }
+                resume(error.map { .failure($0) } ?? Result { try Self.decodeKeys(dataList) })
             }
         }
     }
@@ -149,76 +79,28 @@ final class HelperXPCClient: @unchecked Sendable {
     /// Decodes the JSON-encoded GPGImportResult from the helper's reply.
     /// Mirror of the sibling client in the other target — keep them in sync.
     func importKey(_ armoredKey: Data) async throws -> GPGImportResult {
-        try await call { proxy, resume in
-            proxy.importKey(armoredKey: armoredKey) { data, error in
-                if let error {
-                    resume(.failure(error))
-                } else if let data {
-                    do {
-                        let result = try JSONDecoder().decode(GPGImportResult.self, from: data)
-                        resume(.success(result))
-                    } catch {
-                        resume(.failure(error))
-                    }
-                } else {
-                    resume(.failure(GPGError.xpcUnavailable))
-                }
-            }
-        }
+        let data = try await callData { $0.importKey(armoredKey: armoredKey, reply: $1) }
+        return try JSONDecoder().decode(GPGImportResult.self, from: data)
     }
 
     func exportPublicKey(fingerprint: String) async throws -> Data {
-        try await call { proxy, resume in
-            proxy.exportPublicKey(fingerprint: fingerprint) { data, error in
-                if let error {
-                    resume(.failure(error))
-                } else if let data {
-                    resume(.success(data))
-                } else {
-                    resume(.failure(GPGError.xpcUnavailable))
-                }
-            }
-        }
+        try await callData { $0.exportPublicKey(fingerprint: fingerprint, reply: $1) }
     }
 
     /// Long timeout because gpg-agent will prompt for the passphrase via
     /// pinentry. The user might leave the prompt open for a while.
     func exportSecretKey(fingerprint: String) async throws -> Data {
-        try await call(timeout: Self.interactiveCallTimeout) { proxy, resume in
-            proxy.exportSecretKey(fingerprint: fingerprint) { data, error in
-                if let error {
-                    resume(.failure(error))
-                } else if let data {
-                    resume(.success(data))
-                } else {
-                    resume(.failure(GPGError.xpcUnavailable))
-                }
-            }
+        try await callData(timeout: Self.interactiveCallTimeout) {
+            $0.exportSecretKey(fingerprint: fingerprint, reply: $1)
         }
     }
 
     func deletePublicKey(fingerprint: String) async throws {
-        let _: Bool = try await call { proxy, resume in
-            proxy.deletePublicKey(fingerprint: fingerprint) { error in
-                if let error {
-                    resume(.failure(error))
-                } else {
-                    resume(.success(true))
-                }
-            }
-        }
+        try await callVoid { $0.deletePublicKey(fingerprint: fingerprint, reply: $1) }
     }
 
     func deleteSecretKey(fingerprint: String) async throws {
-        let _: Bool = try await call { proxy, resume in
-            proxy.deleteSecretKey(fingerprint: fingerprint) { error in
-                if let error {
-                    resume(.failure(error))
-                } else {
-                    resume(.success(true))
-                }
-            }
-        }
+        try await callVoid { $0.deleteSecretKey(fingerprint: fingerprint, reply: $1) }
     }
 
     func generatePrimaryKey(
@@ -246,26 +128,14 @@ final class HelperXPCClient: @unchecked Sendable {
     }
 
     func changePassphrase(fingerprint: String) async throws {
-        let _: Bool = try await call(timeout: Self.interactiveCallTimeout) { proxy, resume in
-            proxy.changePassphrase(fingerprint: fingerprint) { error in
-                if let error {
-                    resume(.failure(error))
-                } else {
-                    resume(.success(true))
-                }
-            }
+        try await callVoid(timeout: Self.interactiveCallTimeout) {
+            $0.changePassphrase(fingerprint: fingerprint, reply: $1)
         }
     }
 
     func setExpiry(fingerprint: String, expiryDays: Int) async throws {
-        let _: Bool = try await call(timeout: Self.interactiveCallTimeout) { proxy, resume in
-            proxy.setExpiry(fingerprint: fingerprint, expiryDays: expiryDays) { error in
-                if let error {
-                    resume(.failure(error))
-                } else {
-                    resume(.success(true))
-                }
-            }
+        try await callVoid(timeout: Self.interactiveCallTimeout) {
+            $0.setExpiry(fingerprint: fingerprint, expiryDays: expiryDays, reply: $1)
         }
     }
 
@@ -274,74 +144,45 @@ final class HelperXPCClient: @unchecked Sendable {
         algoTag: String,
         expiryDays: Int,
     ) async throws {
-        let _: Bool = try await call(timeout: Self.interactiveCallTimeout) { proxy, resume in
-            proxy.addSubkey(
-                fingerprint: fingerprint,
-                algoTag: algoTag,
-                expiryDays: expiryDays,
-            ) { error in
-                if let error {
-                    resume(.failure(error))
-                } else {
-                    resume(.success(true))
-                }
-            }
+        try await callVoid(timeout: Self.interactiveCallTimeout) {
+            $0.addSubkey(fingerprint: fingerprint, algoTag: algoTag, expiryDays: expiryDays, reply: $1)
         }
     }
 
+    /// Subkeys are named by fingerprint; the helper resolves them against the
+    /// live keyring, so a stale copy of the key can't select the wrong one.
+    /// `reasonCode` is gpg's menu choice: 0 none, 1 compromised, 2 superseded,
+    /// 3 no longer used.
     func revokeSubkey(
         fingerprint: String,
-        subkeyIndex: Int,
+        subkeyFingerprint: String,
         reasonCode: Int,
     ) async throws {
-        let _: Bool = try await call(timeout: Self.interactiveCallTimeout) { proxy, resume in
-            proxy.revokeSubkey(
+        try await callVoid(timeout: Self.interactiveCallTimeout) {
+            $0.revokeSubkey(
                 fingerprint: fingerprint,
-                subkeyIndex: subkeyIndex,
+                subkeyFingerprint: subkeyFingerprint,
                 reasonCode: reasonCode,
-            ) { error in
-                if let error {
-                    resume(.failure(error))
-                } else {
-                    resume(.success(true))
-                }
-            }
+                reply: $1,
+            )
         }
     }
 
     func deleteSubkey(
         fingerprint: String,
-        subkeyIndex: Int,
+        subkeyFingerprint: String,
     ) async throws {
-        let _: Bool = try await call(timeout: Self.interactiveCallTimeout) { proxy, resume in
-            proxy.deleteSubkey(
-                fingerprint: fingerprint,
-                subkeyIndex: subkeyIndex,
-            ) { error in
-                if let error {
-                    resume(.failure(error))
-                } else {
-                    resume(.success(true))
-                }
-            }
+        try await callVoid(timeout: Self.interactiveCallTimeout) {
+            $0.deleteSubkey(fingerprint: fingerprint, subkeyFingerprint: subkeyFingerprint, reply: $1)
         }
     }
 
     func deleteSubkeys(
         fingerprint: String,
-        subkeyIndices: [Int],
+        subkeyFingerprints: [String],
     ) async throws {
-        let _: Bool = try await call(timeout: Self.interactiveCallTimeout) { proxy, resume in
-            proxy.deleteSubkeys(
-                fingerprint: fingerprint,
-                subkeyIndices: subkeyIndices.map { NSNumber(value: $0) },
-            ) { error in
-                if let error {
-                    resume(.failure(error))
-                } else {
-                    resume(.success(true))
-                }
-            }
+        try await callVoid(timeout: Self.interactiveCallTimeout) {
+            $0.deleteSubkeys(fingerprint: fingerprint, subkeyFingerprints: subkeyFingerprints, reply: $1)
         }
     }
 
@@ -351,31 +192,16 @@ final class HelperXPCClient: @unchecked Sendable {
         email: String,
         comment: String?,
     ) async throws {
-        let _: Bool = try await call(timeout: Self.interactiveCallTimeout) { proxy, resume in
-            proxy.addUserID(
-                fingerprint: fingerprint,
-                name: name,
-                email: email,
-                comment: comment,
-            ) { error in
-                if let error {
-                    resume(.failure(error))
-                } else {
-                    resume(.success(true))
-                }
-            }
+        try await callVoid(timeout: Self.interactiveCallTimeout) {
+            $0.addUserID(fingerprint: fingerprint, name: name, email: email, comment: comment, reply: $1)
         }
     }
 
-    func revokeUserID(fingerprint: String, uidIndex: Int) async throws {
-        let _: Bool = try await call(timeout: Self.interactiveCallTimeout) { proxy, resume in
-            proxy.revokeUserID(fingerprint: fingerprint, uidIndex: uidIndex) { error in
-                if let error {
-                    resume(.failure(error))
-                } else {
-                    resume(.success(true))
-                }
-            }
+    /// `expectedUserID` is the UID text the caller saw at `uidIndex`; the
+    /// helper refuses if the live key holds something else there.
+    func revokeUserID(fingerprint: String, uidIndex: Int, expectedUserID: String) async throws {
+        try await callVoid(timeout: Self.interactiveCallTimeout) {
+            $0.revokeUserID(fingerprint: fingerprint, uidIndex: uidIndex, expectedUserID: expectedUserID, reply: $1)
         }
     }
 
@@ -384,31 +210,13 @@ final class HelperXPCClient: @unchecked Sendable {
         signer: String,
         exportable: Bool,
     ) async throws {
-        let _: Bool = try await call(timeout: Self.interactiveCallTimeout) { proxy, resume in
-            proxy.signKey(
-                fingerprint: fingerprint,
-                signerFingerprint: signer,
-                exportable: exportable,
-            ) { error in
-                if let error {
-                    resume(.failure(error))
-                } else {
-                    resume(.success(true))
-                }
-            }
+        try await callVoid(timeout: Self.interactiveCallTimeout) {
+            $0.signKey(fingerprint: fingerprint, signerFingerprint: signer, exportable: exportable, reply: $1)
         }
     }
 
     func setOwnerTrust(fingerprint: String, level: Int) async throws {
-        let _: Bool = try await call { proxy, resume in
-            proxy.setOwnerTrust(fingerprint: fingerprint, level: level) { error in
-                if let error {
-                    resume(.failure(error))
-                } else {
-                    resume(.success(true))
-                }
-            }
-        }
+        try await callVoid { $0.setOwnerTrust(fingerprint: fingerprint, level: level, reply: $1) }
     }
 
     func revokePrimaryKey(
@@ -416,36 +224,75 @@ final class HelperXPCClient: @unchecked Sendable {
         reasonCode: Int,
         description: String?,
     ) async throws -> Data {
-        try await call(timeout: Self.interactiveCallTimeout) { proxy, resume in
-            proxy.revokePrimaryKey(
-                fingerprint: fingerprint,
-                reasonCode: reasonCode,
-                description: description,
-            ) { data, error in
+        try await callData(timeout: Self.interactiveCallTimeout) {
+            $0.revokePrimaryKey(fingerprint: fingerprint, reasonCode: reasonCode, description: description, reply: $1)
+        }
+    }
+
+    func generateRevocationCertificate(fingerprint: String) async throws -> Data {
+        try await callData(timeout: Self.interactiveCallTimeout) {
+            $0.generateRevocationCertificate(fingerprint: fingerprint, reply: $1)
+        }
+    }
+
+    // MARK: – Pinentry, health, backup
+
+    struct PinentryConfig {
+        /// Path written in `~/.gnupg/gpg-agent.conf`, or nil when no
+        /// `pinentry-program` directive is present.
+        let configuredPath: String?
+        /// True when the configured path equals the Alp shim location.
+        let isAlpPinentry: Bool
+    }
+
+    func pinentryConfigStatus() async throws -> PinentryConfig {
+        try await call { proxy, resume in
+            proxy.pinentryConfigStatus { path, isAlp, error in
                 if let error {
                     resume(.failure(error))
-                } else if let data {
-                    resume(.success(data))
                 } else {
-                    resume(.failure(GPGError.xpcUnavailable))
+                    resume(.success(PinentryConfig(configuredPath: path, isAlpPinentry: isAlp)))
                 }
             }
         }
     }
 
-    func generateRevocationCertificate(fingerprint: String) async throws -> Data {
+    /// The helper locates the Alp.app it lives in and verifies the bundled
+    /// AlpPinentry's signature itself; the app passes no path.
+    func installAlpPinentry() async throws {
+        try await callVoid { $0.installAlpPinentry(reply: $1) }
+    }
+
+    func uninstallAlpPinentry() async throws {
+        try await callVoid { $0.uninstallAlpPinentry(reply: $1) }
+    }
+
+    /// Produce a passphrase-protected backup bundle for a key. The
+    /// helper drives two pinentry prompts: secret-key passphrase to
+    /// export, then archive passphrase to symmetric-encrypt the
+    /// bundle. Returns the armored bundle bytes for the caller to
+    /// write to disk. Long timeout because two pinentry prompts.
+    func backupKey(fingerprint: String) async throws -> Data {
+        try await callData(timeout: Self.interactiveCallTimeout) { $0.backupKey(fingerprint: fingerprint, reply: $1) }
+    }
+
+    /// Decrypt + import the bundle at `bundlePath`. Returns the
+    /// fingerprints of every key the import touched. Long timeout —
+    /// pinentry collects the archive passphrase.
+    func restoreBackup(bundlePath: String) async throws -> [String] {
         try await call(timeout: Self.interactiveCallTimeout) { proxy, resume in
-            proxy.generateRevocationCertificate(fingerprint: fingerprint) { data, error in
-                if let error {
-                    resume(.failure(error))
-                } else if let data {
-                    resume(.success(data))
-                } else {
-                    resume(.failure(GPGError.xpcUnavailable))
-                }
+            proxy.restoreBackup(bundlePath: bundlePath) { fps, error in
+                resume(error.map { .failure($0) } ?? .success(fps ?? []))
             }
         }
     }
+
+    func checkHealth() async throws -> GPGHealthStatus {
+        let data = try await callData { $0.checkHealth(reply: $1) }
+        return try JSONDecoder().decode(GPGHealthStatus.self, from: data)
+    }
+
+    // MARK: – Crypto
 
     func decrypt(_ data: Data) async throws -> (plaintext: Data, signer: String?, signerName: String?) {
         try await call(timeout: Self.interactiveCallTimeout) { proxy, resume in
@@ -467,11 +314,7 @@ final class HelperXPCClient: @unchecked Sendable {
     ) async throws -> (valid: Bool, signer: String?, signerName: String?) {
         try await call { proxy, resume in
             proxy.verify(data: data, signatureData: signature) { valid, signer, signerName, error in
-                if let error {
-                    resume(.failure(error))
-                } else {
-                    resume(.success((valid, signer, signerName)))
-                }
+                resume(error.map { .failure($0) } ?? .success((valid, signer, signerName)))
             }
         }
     }
@@ -486,11 +329,7 @@ final class HelperXPCClient: @unchecked Sendable {
     ) async throws -> (signer: String?, signerName: String?) {
         try await call(timeout: Self.interactiveCallTimeout) { proxy, resume in
             proxy.decryptFile(inputPath: inputPath, outputPath: outputPath) { signer, signerName, error in
-                if let error {
-                    resume(.failure(error))
-                } else {
-                    resume(.success((signer, signerName)))
-                }
+                resume(error.map { .failure($0) } ?? .success((signer, signerName)))
             }
         }
     }
@@ -508,11 +347,7 @@ final class HelperXPCClient: @unchecked Sendable {
                 .verifyFile(inputPath: inputPath,
                             signaturePath: signaturePath)
                 { valid, signer, signerName, trust, error in
-                    if let error {
-                        resume(.failure(error))
-                    } else {
-                        resume(.success((valid, signer, signerName, trust)))
-                    }
+                    resume(error.map { .failure($0) } ?? .success((valid, signer, signerName, trust)))
                 }
         }
     }
@@ -523,18 +358,8 @@ final class HelperXPCClient: @unchecked Sendable {
         outputPath: String,
         signer: String,
     ) async throws {
-        let _: Bool = try await call(timeout: Self.interactiveCallTimeout) { proxy, resume in
-            proxy.signFile(
-                inputPath: inputPath,
-                outputPath: outputPath,
-                signingFingerprint: signer,
-            ) { error in
-                if let error {
-                    resume(.failure(error))
-                } else {
-                    resume(.success(true))
-                }
-            }
+        try await callVoid(timeout: Self.interactiveCallTimeout) {
+            $0.signFile(inputPath: inputPath, outputPath: outputPath, signingFingerprint: signer, reply: $1)
         }
     }
 
@@ -545,25 +370,22 @@ final class HelperXPCClient: @unchecked Sendable {
         recipients: [String],
         signer: String?,
     ) async throws {
-        let _: Bool = try await call(timeout: Self.interactiveCallTimeout) { proxy, resume in
-            proxy.encryptFile(
+        try await callVoid(timeout: Self.interactiveCallTimeout) {
+            $0.encryptFile(
                 inputPath: inputPath,
                 outputPath: outputPath,
                 recipientFingerprints: recipients,
                 signingFingerprint: signer,
-            ) { error in
-                if let error {
-                    resume(.failure(error))
-                } else {
-                    resume(.success(true))
-                }
-            }
+                reply: $1,
+            )
         }
     }
 
     // MARK: – Private
 
-    private static func decodeKeys(_ dataList: [Data]?) -> [GPGKeyInfo] {
-        (dataList ?? []).compactMap { try? JSONDecoder().decode(GPGKeyInfo.self, from: $0) }
+    /// Throws on a malformed entry instead of silently dropping keys: a
+    /// missing key in the list reads to the user as data loss.
+    private static func decodeKeys(_ dataList: [Data]?) throws -> [GPGKeyInfo] {
+        try (dataList ?? []).map { try JSONDecoder().decode(GPGKeyInfo.self, from: $0) }
     }
 }

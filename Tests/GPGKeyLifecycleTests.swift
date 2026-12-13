@@ -108,7 +108,13 @@ struct GPGKeyLifecycleTests {
 
         // uid 2 is the one just added. gpg exits 0 whether or not revuid's
         // prompt sequence still matches, so check the listing, not the exit.
-        try await helper._revokeUserID(fingerprint, uidIndex: 2)
+        let second = try #require(withSecond.userIDs.last)
+        // A stale copy of the key must not be able to revoke a different UID.
+        await #expect(throws: GPGError.self) {
+            try await helper._revokeUserID(fingerprint, uidIndex: 2, expectedUserID: "Someone Else <x@alp.invalid>")
+        }
+        #expect(try !colonListing(fingerprint).contains("uid:r:"))
+        try await helper._revokeUserID(fingerprint, uidIndex: 2, expectedUserID: second)
         #expect(try colonListing(fingerprint).contains("uid:r:"))
     }
 
@@ -121,11 +127,19 @@ struct GPGKeyLifecycleTests {
         try await helper._addSubkey(fingerprint: fingerprint, algoTag: "ed25519/sign", expiryDays: 30)
         #expect(try await reload(fingerprint).subkeys.count == initialCount + 1)
 
-        // key 2 = the subkey just added (gpg's `key <n>` is 1-based on subkeys).
-        try await helper._revokeSubkey(fingerprint, subkeyIndex: 2, reasonCode: 0)
+        // The subkey just added is the last one; it is named by fingerprint.
+        let added = try #require(await reload(fingerprint).subkeys.last).fingerprint
+        try await helper._revokeSubkey(fingerprint, subkeyFingerprint: added, reasonCode: 2)
         #expect(try colonListing(fingerprint).contains("sub:r:"))
+        // Only the named subkey is revoked, and gpg recorded the "superseded" reason.
+        let subkeys = try await reload(fingerprint).subkeys
+        #expect(subkeys.filter(\.isRevoked).map(\.fingerprint) == [added])
 
-        try await helper._deleteSubkey(fingerprint, subkeyIndex: 2)
+        // A fingerprint that is not a subkey of this key is an error, never a no-op.
+        await #expect(throws: GPGError.self) {
+            try await helper._deleteSubkey(fingerprint, subkeyFingerprint: fingerprint)
+        }
+        try await helper._deleteSubkey(fingerprint, subkeyFingerprint: added)
         #expect(try await reload(fingerprint).subkeys.count == initialCount)
     }
 
@@ -139,11 +153,15 @@ struct GPGKeyLifecycleTests {
         try await helper._addSubkey(fingerprint: fingerprint, algoTag: "ed25519/auth", expiryDays: 0)
         #expect(try await reload(fingerprint).subkeys.count == initialCount + 2)
 
-        // One transcript stacks several `key <n>` selections before a single
+        // One transcript stacks several `key <fpr>` selections before a single
         // delkey. A drifted prompt sequence could delete only the last
-        // selection and still exit 0, so the count is the assertion.
-        try await helper._deleteSubkeys(fingerprint, subkeyIndices: [initialCount + 1, initialCount + 2])
-        #expect(try await reload(fingerprint).subkeys.count == initialCount)
+        // selection and still exit 0, so the count is the assertion. The
+        // duplicate must be collapsed, not toggled back off.
+        let added = try await reload(fingerprint).subkeys.suffix(2).map(\.fingerprint)
+        try await helper._deleteSubkeys(fingerprint, subkeyFingerprints: added + [added[0]])
+        let remaining = try await reload(fingerprint).subkeys
+        #expect(remaining.count == initialCount)
+        #expect(Set(remaining.map(\.fingerprint)).isDisjoint(with: added))
     }
 
     @Test

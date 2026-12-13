@@ -1,11 +1,20 @@
 import Foundation
 
-/// NSObject-compatible for XPC; reply blocks must be @Sendable.
-/// Added to both AlpExtension and AlpHelper targets.
-@objc protocol GPGHelperProtocol: NSObjectProtocol {
+// NSObject-compatible for XPC; reply blocks must be @Sendable.
+// Added to both AlpExtension and AlpHelper targets.
+
+/// The only part of the helper the sandboxed Mail extension may call. The helper
+/// exports exactly this interface on its extension Mach service, so a
+/// compromised extension cannot reach file operations, secret-key export,
+/// pinentry installation or anything else in `GPGHelperProtocol`.
+@objc protocol GPGMailHelperProtocol: NSObjectProtocol {
+    /// `hiddenRecipientFingerprints` are encrypted to with `--hidden-recipient`
+    /// (Bcc): their key ID is not written into the message. Same validation as
+    /// `recipientFingerprints`.
     func encrypt(
         data: Data,
         recipientFingerprints: [String],
+        hiddenRecipientFingerprints: [String],
         signingFingerprint: String?,
         reply: @escaping @Sendable (Data?, NSError?) -> Void,
     )
@@ -32,6 +41,25 @@ import Foundation
         reply: @escaping @Sendable (Bool, String?, String?, NSError?) -> Void,
     )
 
+    /// reply: JSON-encoded [GPGKeyInfo] or error
+    func listSecretKeys(reply: @escaping @Sendable ([Data]?, NSError?) -> Void)
+
+    /// Parse armored key data without importing. reply: JSON-encoded [GPGKeyInfo] or error
+    func previewKey(armoredKey: Data, reply: @escaping @Sendable ([Data]?, NSError?) -> Void)
+
+    /// reply: (jsonEncodedGPGImportResult?, error?)
+    func importKey(armoredKey: Data, reply: @escaping @Sendable (Data?, NSError?) -> Void)
+
+    /// reply: (found, fingerprint?, error?)
+    func publicKeyExists(
+        email: String,
+        reply: @escaping @Sendable (Bool, String?, NSError?) -> Void,
+    )
+}
+
+/// The full helper API, exported to the main app only (see `GPGMailHelperProtocol`
+/// for the subset the Mail extension gets).
+@objc protocol GPGHelperProtocol: GPGMailHelperProtocol {
     /// Decrypt a file in-place via gpg streaming — avoids the 50 MB XPC
     /// payload limit. Both paths must be absolute; `outputPath` must
     /// differ from `inputPath` so a malformed call can't clobber the
@@ -71,7 +99,7 @@ import Foundation
     /// Encrypt `inputPath` to one or more recipients (optionally also
     /// signing) and write the binary OpenPGP packet to `outputPath`. Both
     /// paths absolute, must differ. Each recipient and the signer (when
-    /// present) must be a 40-char hex fingerprint.
+    /// present) must be a full hex fingerprint (40 or 64 chars).
     /// reply: (error?)
     func encryptFile(
         inputPath: String,
@@ -81,24 +109,9 @@ import Foundation
         reply: @escaping @Sendable (NSError?) -> Void,
     )
 
-    /// reply: JSON-encoded [GPGKeyInfo] or error
-    func listSecretKeys(reply: @escaping @Sendable ([Data]?, NSError?) -> Void)
-
     /// All public keys with hasSecretKey flag set when a matching secret key exists.
     /// reply: JSON-encoded [GPGKeyInfo] or error
     func listAllKeys(reply: @escaping @Sendable ([Data]?, NSError?) -> Void)
-
-    /// Parse armored key data without importing. reply: JSON-encoded [GPGKeyInfo] or error
-    func previewKey(armoredKey: Data, reply: @escaping @Sendable ([Data]?, NSError?) -> Void)
-
-    /// reply: (jsonEncodedGPGImportResult?, error?)
-    func importKey(armoredKey: Data, reply: @escaping @Sendable (Data?, NSError?) -> Void)
-
-    /// reply: (found, fingerprint?, error?)
-    func publicKeyExists(
-        email: String,
-        reply: @escaping @Sendable (Bool, String?, NSError?) -> Void,
-    )
 
     /// Check GPG environment health. reply: JSON-encoded GPGHealthStatus or error
     func checkHealth(reply: @escaping @Sendable (Data?, NSError?) -> Void)
@@ -134,19 +147,18 @@ import Foundation
         reply: @escaping @Sendable (String?, Bool, NSError?) -> Void,
     )
 
-    /// Install the Alp pinentry shim and point gpg-agent at it.
-    /// `bundlePath` is the absolute path to the running Alp.app bundle so
-    /// the shim can `exec` `<bundle>/Contents/Helpers/AlpPinentry`.
-    /// gpg-agent is restarted via `gpgconf --kill gpg-agent` before the
-    /// reply.
-    func installAlpPinentry(
-        bundlePath: String,
-        reply: @escaping @Sendable (NSError?) -> Void,
-    )
+    /// Install the Alp pinentry shim and point gpg-agent at it. The helper
+    /// locates the Alp.app it is embedded in itself (never a caller-supplied
+    /// path) and refuses to write the shim unless the bundled AlpPinentry
+    /// passes a code-signature check against the Alp team requirement. Any
+    /// previous `pinentry-program` line is kept in `gpg-agent.conf` as a
+    /// comment so uninstall can restore it. gpg-agent is restarted via
+    /// `gpgconf --kill gpg-agent` before the reply.
+    func installAlpPinentry(reply: @escaping @Sendable (NSError?) -> Void)
 
-    /// Remove the `pinentry-program` line from `gpg-agent.conf` and
-    /// restart gpg-agent so it falls back to its default pinentry
-    /// search. The shim script is left in place for later re-enable.
+    /// Restore the user's previous `pinentry-program` line in `gpg-agent.conf`
+    /// (or drop ours when there was none) and restart gpg-agent. The shim
+    /// script is left in place for later re-enable.
     func uninstallAlpPinentry(reply: @escaping @Sendable (NSError?) -> Void)
 
     /// Export a public key as ASCII-armored data (`gpg --armor --export FP`).
@@ -253,14 +265,16 @@ import Foundation
     )
 
     /// Revoke a single subkey while leaving the primary and other subkeys
-    /// alone (`gpg --edit-key FP key <n> revkey save`). `subkeyIndex` is
-    /// 1-based — 1 means the first subkey in listing order.
-    /// `reasonCode` follows RFC 4880 §5.2.3.23: 0=no reason, 1=superseded,
-    /// 2=compromised, 3=no longer used.
+    /// alone (`gpg --edit-key FP key <n> revkey save`). The subkey is named by
+    /// its fingerprint; the helper re-lists the key and resolves gpg's
+    /// positional index itself inside the same call, so a stale caller copy
+    /// can never hit a different subkey.
+    /// `reasonCode` is the choice number in gpg's revkey menu:
+    /// 0=no reason, 1=compromised, 2=superseded, 3=no longer used.
     /// reply: (error?) — error is nil on success.
     func revokeSubkey(
         fingerprint: String,
-        subkeyIndex: Int,
+        subkeyFingerprint: String,
         reasonCode: Int,
         reply: @escaping @Sendable (NSError?) -> Void,
     )
@@ -268,21 +282,23 @@ import Foundation
     /// Permanently delete a subkey (`gpg --edit-key FP key <n> delkey save`).
     /// Use `revokeSubkey` instead unless the goal is genuine cleanup —
     /// deletion strips the subkey from the local keyring without producing
-    /// a revocation that other people can see. 1-based index.
+    /// a revocation that other people can see. The subkey is named by
+    /// fingerprint (see `revokeSubkey`).
     /// reply: (error?) — error is nil on success.
     func deleteSubkey(
         fingerprint: String,
-        subkeyIndex: Int,
+        subkeyFingerprint: String,
         reply: @escaping @Sendable (NSError?) -> Void,
     )
 
     /// Bulk-delete subkeys in one `--edit-key` session so gpg-agent only
-    /// prompts for the passphrase once. Indices are 1-based to match
-    /// gpg's `key <n>` command. Empty input is a no-op.
+    /// prompts for the passphrase once. Subkeys are named by fingerprint;
+    /// duplicates are collapsed and an unknown fingerprint is an error.
+    /// Empty input is a no-op.
     /// reply: (error?) — error is nil on success.
     func deleteSubkeys(
         fingerprint: String,
-        subkeyIndices: [NSNumber],
+        subkeyFingerprints: [String],
         reply: @escaping @Sendable (NSError?) -> Void,
     )
 
@@ -300,18 +316,21 @@ import Foundation
 
     /// Revoke an existing UID by its 1-based index
     /// (`gpg --edit-key FP uid <n> revuid save`). Used to retire a stale
-    /// email without nuking the whole key.
+    /// email without nuking the whole key. `expectedUserID` is the UID text
+    /// the caller saw at that index; the helper re-lists the key and refuses
+    /// if the index now holds something else.
     /// reply: (error?) — error is nil on success.
     func revokeUserID(
         fingerprint: String,
         uidIndex: Int,
+        expectedUserID: String,
         reply: @escaping @Sendable (NSError?) -> Void,
     )
 
     /// Generate a revocation certificate via `gpg --gen-revoke` and import it
     /// immediately, marking the local key as revoked.
-    /// `reasonCode` follows RFC 4880 §5.2.3.23: 0=no reason, 1=compromised,
-    /// 2=superseded, 3=no longer used. `description` is optional, ≤ 200 chars,
+    /// `reasonCode` is the RFC 4880 §5.2.3.23 / gpg menu code: 0=no reason,
+    /// 1=compromised, 2=superseded, 3=no longer used. `description` is optional, ≤ 200 chars,
     /// single-line, no `<>()` or control characters.
     /// reply: (armoredRevocationCert?, error?). The caller should offer to save
     /// the returned cert to disk so the user retains an offline backup.

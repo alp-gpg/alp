@@ -8,9 +8,11 @@ import Testing
 // new macOS. That is what this suite is for — run it first after an OS upgrade.
 //
 // This target is hosted in Alp.app (see Project.swift) because the helper only
-// accepts clients identified as `app.alp.Alp` or `app.alp.Alp.extension`
-// (BuildConfig.clientRequirement). A standalone test bundle is rejected by the
+// accepts clients identified as `app.alp.Alp` on its app Mach service
+// (BuildConfig.appClientRequirement). A standalone test bundle is rejected by the
 // system before any reply is delivered, so hosting is not cosmetic.
+
+private typealias Proxy = any GPGHelperProtocol
 
 /// Opt-in rather than auto-detected. Probing for "is a helper installed" would
 /// have to treat an unreachable helper as "not installed" and skip — but a
@@ -57,7 +59,7 @@ private func gpgCLI(_ arguments: [String]) throws -> String {
 struct LiveHelperSmokeTests {
     /// One connection per test: reconnecting is part of what's being smoked.
     private func health() async throws -> GPGHealthStatus {
-        try await HelperConnection().call { proxy, resume in
+        try await HelperConnection().call { (proxy: Proxy, resume) in
             proxy.checkHealth { data, error in
                 if let error {
                     resume(.failure(error))
@@ -91,7 +93,7 @@ struct LiveHelperSmokeTests {
     func `arguments and non-trivial replies marshal both ways`() async throws {
         // An address that cannot resolve: exercises a String argument plus a
         // three-value reply block without depending on the local keyring.
-        let (found, fingerprint): (Bool, String?) = try await HelperConnection().call { proxy, resume in
+        let (found, fingerprint): (Bool, String?) = try await HelperConnection().call { (proxy: Proxy, resume) in
             proxy.publicKeyExists(email: "nobody@alp.invalid") { found, fingerprint, error in
                 if let error {
                     resume(.failure(error))
@@ -109,7 +111,7 @@ struct LiveHelperSmokeTests {
         let status = try await health()
         try #require(status.hasSecretKeys, "no secret key in the keyring — nothing to encrypt to")
 
-        let keys: [GPGKeyInfo] = try await HelperConnection().call { proxy, resume in
+        let keys: [GPGKeyInfo] = try await HelperConnection().call { (proxy: Proxy, resume) in
             proxy.listAllKeys { dataList, error in
                 if let error {
                     resume(.failure(error))
@@ -126,8 +128,8 @@ struct LiveHelperSmokeTests {
         )
 
         let plaintext = Data("alp live xpc smoke".utf8)
-        let ciphertext: Data = try await HelperConnection().call { proxy, resume in
-            proxy.encrypt(data: plaintext, recipientFingerprints: [target.fingerprint],
+        let ciphertext: Data = try await HelperConnection().call { (proxy: Proxy, resume) in
+            proxy.encrypt(data: plaintext, recipientFingerprints: [target.fingerprint], hiddenRecipientFingerprints: [],
                           signingFingerprint: nil)
             { data, error in
                 if let error {
@@ -169,8 +171,8 @@ struct LiveHelperSmokeTests {
         }
 
         let plaintext = Data("alp live xpc decrypt smoke".utf8)
-        let ciphertext: Data = try await HelperConnection().call { proxy, resume in
-            proxy.encrypt(data: plaintext, recipientFingerprints: [fingerprint],
+        let ciphertext: Data = try await HelperConnection().call { (proxy: Proxy, resume) in
+            proxy.encrypt(data: plaintext, recipientFingerprints: [fingerprint], hiddenRecipientFingerprints: [],
                           signingFingerprint: nil)
             { data, error in
                 if let error {
@@ -183,7 +185,7 @@ struct LiveHelperSmokeTests {
             }
         }
 
-        let decrypted: Data = try await HelperConnection().call { proxy, resume in
+        let decrypted: Data = try await HelperConnection().call { (proxy: Proxy, resume) in
             proxy.decrypt(data: ciphertext) { data, _, _, error in
                 if let error {
                     resume(.failure(error))

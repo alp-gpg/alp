@@ -180,8 +180,8 @@ private struct Entity {
             pos = lineEnd + 1
         }
         flush()
-        guard contentTypes.count <= 1 else { return nil }
-        let parsed = Self.parseContentType(contentTypes.first ?? "text/plain")
+        guard contentTypes.count <= 1,
+              let parsed = Self.parseContentType(contentTypes.first ?? "text/plain") else { return nil }
         mediaType = parsed.mediaType
         params = parsed.params
         self.bodyStart = bodyStart
@@ -222,7 +222,10 @@ private struct Entity {
         return nil
     }
 
-    private static func parseContentType(_ value: String) -> (mediaType: String, params: [String: String]) {
+    /// nil when a parameter repeats or `boundary`/`protocol` uses RFC 2231
+    /// syntax: other MIME parsers (Mail's) may resolve those differently, and a
+    /// parser differential on the boundary is a signature-spoofing primitive.
+    private static func parseContentType(_ value: String) -> (mediaType: String, params: [String: String])? {
         var segments: [String] = []
         var cur = ""
         var quoted = false
@@ -243,7 +246,8 @@ private struct Entity {
             if val.count >= 2, val.hasPrefix("\""), val.hasSuffix("\"") {
                 val = String(val.dropFirst().dropLast()).replacingOccurrences(of: "\\\"", with: "\"")
             }
-            if params[key] == nil { params[key] = val }
+            guard params[key] == nil, !key.hasPrefix("boundary*"), !key.hasPrefix("protocol*") else { return nil }
+            params[key] = val
         }
         return (segments[0].trimmingCharacters(in: .whitespaces).lowercased(), params)
     }

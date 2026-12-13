@@ -146,6 +146,7 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
         // Extract all needed values synchronously before the async boundary.
         let rawData = message.rawData
         let recipientEmails = message.allRecipientAddresses.map { $0.addressString ?? $0.rawString }
+        let bccEmails = message.bccAddresses.map { $0.addressString ?? $0.rawString }
         let contextID = composeContext.contextID
         // Sign/encrypt decision = Mail's native security UI (source of truth).
         // The popover only contributes the signer key + inline-PGP choice.
@@ -168,6 +169,7 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
                 let encoded = try await Self.buildOutgoing(
                     rawData: rawData,
                     recipientEmails: recipientEmails,
+                    bccEmails: bccEmails,
                     shouldSign: shouldSign,
                     shouldEncrypt: shouldEncrypt,
                     signerFingerprint: signerFP,
@@ -287,6 +289,7 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
     nonisolated static func buildOutgoing(
         rawData: Data?,
         recipientEmails: [String],
+        bccEmails: [String] = [],
         shouldSign: Bool,
         shouldEncrypt: Bool,
         signerFingerprint: String?,
@@ -324,11 +327,19 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
         if shouldSign, signerFingerprint == nil { throw GPGError.noSigningKey }
 
         if shouldEncrypt {
+            // Bcc recipients go in as --hidden-recipient so the ciphertext does
+            // not reveal their key IDs to the other recipients.
+            let bcc = Set(bccEmails.map { $0.lowercased() })
             var fingerprints: [String] = []
+            var hiddenFingerprints: [String] = []
             for email in recipientEmails {
                 let (found, fp) = try await GPGXPCClient.shared.publicKeyExists(email: email)
                 guard found, let fp else { throw GPGError.missingKeys([email]) }
-                fingerprints.append(fp)
+                if bcc.contains(email.lowercased()) {
+                    hiddenFingerprints.append(fp)
+                } else {
+                    fingerprints.append(fp)
+                }
             }
             // Encrypt-to-self: append the user's own key so their Sent copy is
             // decryptable. Deduplicated so a user who is also an explicit
@@ -336,10 +347,13 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
             if let selfFingerprint, !fingerprints.contains(selfFingerprint) {
                 fingerprints.append(selfFingerprint)
             }
+            // A key that is also a visible recipient gains nothing from hiding.
+            hiddenFingerprints.removeAll { fingerprints.contains($0) }
             if let parsed = inlineCandidate {
                 let ciphertext = try await GPGXPCClient.shared.encrypt(
                     parsed.body,
                     recipients: fingerprints,
+                    hiddenRecipients: hiddenFingerprints,
                     signer: shouldSign ? signerFingerprint : nil,
                 )
                 return MEEncodedOutgoingMessage(
@@ -355,6 +369,7 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
             let ciphertext = try await GPGXPCClient.shared.encrypt(
                 envelope.contentEntity,
                 recipients: fingerprints,
+                hiddenRecipients: hiddenFingerprints,
                 signer: shouldSign ? signerFingerprint : nil,
             )
             return MEEncodedOutgoingMessage(

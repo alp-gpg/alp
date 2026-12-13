@@ -6,7 +6,7 @@ enum HelperInstaller {
     /// agent was loaded from.
     private static let registeredBuildKey = "helperRegisteredBuild"
 
-    private static var service: SMAppService {
+    static var service: SMAppService {
         SMAppService.agent(plistName: BuildConfig.helperPlistName)
     }
 

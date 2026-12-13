@@ -733,11 +733,10 @@ struct KeySettingsView: View {
             try await work()
         } catch {
             actionError = "\(label) failed: \(error.localizedDescription)"
-            // A timed-out / dropped call may still have changed the keyring;
-            // reload so the list shows what actually happened.
-            if case .xpcUnavailable = error as? GPGError {
-                await vm.refreshKeys()
-            }
+            // A failed, timed-out or dropped call may still have changed the
+            // keyring; reload so the list (and an open detail sheet) shows what
+            // actually happened.
+            await vm.refreshKeys()
         }
     }
 
@@ -768,17 +767,22 @@ struct KeySettingsView: View {
         let fm = FileManager.default
         let tmp = url.deletingLastPathComponent()
             .appendingPathComponent(".alp-export-\(UUID().uuidString)")
-        guard fm.createFile(atPath: tmp.path, contents: armored, attributes: [.posixPermissions: 0o600]) else {
-            try? fm.removeItem(at: tmp)
-            actionError = "Could not write exported key to \(url.deletingLastPathComponent().path)."
-            return
-        }
         do {
+            // open(2) with O_EXCL + mode 0600 so the file exists with owner-only
+            // permissions before a single secret byte is written.
+            let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+            guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            try handle.write(contentsOf: armored)
+            try handle.close()
             if fm.fileExists(atPath: url.path) {
-                _ = try fm.replaceItemAt(url, withItemAt: tmp)
+                // usingNewMetadataOnly: otherwise the replaced file's old
+                // (possibly world-readable) permissions carry over.
+                _ = try fm.replaceItemAt(url, withItemAt: tmp, options: .usingNewMetadataOnly)
             } else {
                 try fm.moveItem(at: tmp, to: url)
             }
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         } catch {
             try? fm.removeItem(at: tmp)
             actionError = "Could not write exported key: \(error.localizedDescription)"
@@ -1067,17 +1071,34 @@ private struct RevokeKeySheet: View {
 private struct KeyTypeLabel: View {
     let hasSecretKey: Bool
     var isExpired: Bool = false
+    var isRevoked: Bool = false
+
+    private var isDead: Bool {
+        isRevoked || isExpired
+    }
+
+    private var text: String {
+        if isRevoked { return "REVOKED" }
+        if isExpired { return "EXPIRED" }
+        return hasSecretKey ? "pub+sec" : "pub"
+    }
+
+    private var accessibilityText: String {
+        if isRevoked { return "Revoked key" }
+        if isExpired { return "Expired key" }
+        return hasSecretKey ? "Public and secret key" : "Public key only"
+    }
 
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: hasSecretKey ? "key.fill" : "key")
-                .foregroundStyle(isExpired ? .red : (hasSecretKey ? .primary : .secondary))
-            Text(isExpired ? "EXPIRED" : (hasSecretKey ? "pub+sec" : "pub"))
+                .foregroundStyle(isDead ? .red : (hasSecretKey ? .primary : .secondary))
+            Text(text)
                 .font(.caption2)
-                .foregroundStyle(isExpired ? .red : (hasSecretKey ? .primary : .secondary))
+                .foregroundStyle(isDead ? .red : (hasSecretKey ? .primary : .secondary))
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(isExpired ? "Expired key" : (hasSecretKey ? "Public and secret key" : "Public key only"))
+        .accessibilityLabel(accessibilityText)
     }
 }
 
@@ -1086,7 +1107,7 @@ private struct KeyRowTypeLabel: View {
     var body: some View {
         switch row {
         case let .primary(key):
-            KeyTypeLabel(hasSecretKey: key.hasSecretKey, isExpired: key.isExpired)
+            KeyTypeLabel(hasSecretKey: key.hasSecretKey, isExpired: key.isExpired, isRevoked: key.isRevoked)
         case let .subkey(sub, _):
             HStack(spacing: 4) {
                 Image(systemName: "key")

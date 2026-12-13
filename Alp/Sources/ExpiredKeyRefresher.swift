@@ -20,10 +20,6 @@ final class ExpiredKeyRefresher {
     private let maxConcurrent: Int
     private var currentTask: Task<Void, Never>?
 
-    /// Called on the main actor when a run ends (finished or cancelled), so
-    /// the owner can reload its key list.
-    var onFinished: (() -> Void)?
-
     init(service: KeyserverRefreshService = KeyserverRefreshService(),
          maxConcurrent: Int = 4)
     {
@@ -40,10 +36,7 @@ final class ExpiredKeyRefresher {
         currentTask = Task { [weak self] in
             guard let self else { return }
             await run(keys: keys)
-            await MainActor.run {
-                self.isRunning = false
-                self.onFinished?()
-            }
+            await MainActor.run { self.isRunning = false }
         }
     }
 

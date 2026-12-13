@@ -415,6 +415,24 @@ struct PinentryInstallerTests {
         let text = try String(contentsOfFile: conf, encoding: .utf8)
         #expect(!text.contains("pinentry-program"))
     }
+
+    @Test
+    func `health treats a shim whose target vanished as unconfigured`() throws {
+        let shim = tempConf()
+        defer { try? FileManager.default.removeItem(atPath: shim) }
+        try "#!/bin/sh\nPINENTRY=\"/bin/ls\"\nexec \"$PINENTRY\"\n".write(
+            toFile: shim,
+            atomically: true,
+            encoding: .utf8,
+        )
+        #expect(GPGHelper.shimTargetIsExecutable(shim: shim))
+        try "#!/bin/sh\nPINENTRY=\"/nonexistent/Alp.app/Contents/Helpers/AlpPinentry\"\n"
+            .write(toFile: shim, atomically: true, encoding: .utf8)
+        #expect(!GPGHelper.shimTargetIsExecutable(shim: shim))
+        // A pre-hardening shim (mdfind fallback, no PINENTRY line) must be reinstalled.
+        try "#!/bin/sh\nAPP_BUNDLE=\"/Applications/Alp.app\"\n".write(toFile: shim, atomically: true, encoding: .utf8)
+        #expect(!GPGHelper.shimTargetIsExecutable(shim: shim))
+    }
 }
 
 // MARK: – Backup / restore (#8)

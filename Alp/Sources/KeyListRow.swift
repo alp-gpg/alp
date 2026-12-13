@@ -61,7 +61,7 @@ enum KeyRow: Identifiable, Hashable {
 
     var isRevoked: Bool {
         switch self {
-        case .primary: false
+        case let .primary(k): k.isRevoked
         case let .subkey(s, _): s.isRevoked
         }
     }

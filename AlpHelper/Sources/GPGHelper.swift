@@ -950,9 +950,19 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         return nil
     }
 
-    /// True when `pinentry-program` already points at our shim.
+    /// True when `pinentry-program` points at our shim AND the shim's target
+    /// still exists (Alp.app may have moved since install).
     func _isAlpPinentryConfigured() -> Bool {
-        _readPinentryProgram() == Self.pinentryShimPath
+        _readPinentryProgram() == Self.pinentryShimPath && Self.shimTargetIsExecutable()
+    }
+
+    /// Whether the binary the shim execs (its `PINENTRY="…"` line) is present.
+    static func shimTargetIsExecutable(shim: String = pinentryShimPath) -> Bool {
+        guard let text = try? String(contentsOfFile: shim, encoding: .utf8),
+              let line = text.split(separator: "\n").first(where: { $0.hasPrefix("PINENTRY=\"") })
+        else { return false }
+        let target = line.dropFirst("PINENTRY=\"".count).dropLast()
+        return FileManager.default.isExecutableFile(atPath: String(target))
     }
 
     /// Marker under which the user's own `pinentry-program` line is kept in
@@ -1179,7 +1189,10 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
                         let path = String(parts[1]).trimmingCharacters(in: .whitespaces)
                         status.pinentryPath = path
                         // Accept any executable pinentry (pinentry-mac, Alp's shim, …).
+                        // For Alp's shim, also require its target: a moved
+                        // Alp.app leaves a shim that fails at prompt time.
                         status.pinentryConfigured = FileManager.default.isExecutableFile(atPath: path)
+                            && (path != Self.pinentryShimPath || Self.shimTargetIsExecutable())
                     }
                 }
             }

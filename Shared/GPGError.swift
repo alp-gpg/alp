@@ -72,6 +72,15 @@ extension GPGError: LocalizedError {
 }
 
 extension GPGError {
+    /// The helper may or may not have finished the operation: the caller should
+    /// reload state instead of assuming nothing changed.
+    var outcomeUnknown: Bool {
+        switch self {
+        case .timedOut, .xpcUnavailable: true
+        default: false
+        }
+    }
+
     var asNSError: NSError {
         NSError(
             domain: "app.alp.Alp.GPGError",

@@ -358,7 +358,7 @@ final class SettingsViewModel {
     }
 
     private var helperService: SMAppService {
-        SMAppService.agent(plistName: BuildConfig.helperPlistName)
+        HelperInstaller.service
     }
 
     private static func describe(_ status: SMAppService.Status) -> String {

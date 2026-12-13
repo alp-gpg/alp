@@ -165,6 +165,12 @@ final class UpdateChecker {
               url.user == nil, url.password == nil, url.port == nil,
               let host = url.host?.lowercased()
         else { return false }
+        // Reject dot segments and encoded dots/slashes: a browser resolves
+        // `/alp-gpg/alp/../../evil` outside the allowed prefix.
+        let rawPath = url.path(percentEncoded: true).lowercased()
+        guard !rawPath.contains("%2e"), !rawPath.contains("%2f"), !rawPath.contains("%5c"),
+              !rawPath.split(separator: "/").contains(where: { $0 == "." || $0 == ".." })
+        else { return false }
         let path = url.path
         switch host {
         case "github.com": return path.hasPrefix("/alp-gpg/alp/")

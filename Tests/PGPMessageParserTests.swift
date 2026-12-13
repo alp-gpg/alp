@@ -542,6 +542,33 @@ struct PGPMessageParserTests {
         """
         #expect(parser.parse(Data(msg.utf8)) == nil)
     }
+
+    @Test
+    func `Repeated or RFC 2231 boundary parameters are rejected`() {
+        // Another MIME parser may pick the other boundary: a parser differential.
+        let body = """
+
+        --s
+        Content-Type: text/plain
+
+        hi
+
+        --s
+        Content-Type: application/pgp-signature
+
+        \(sigBlock)
+
+        --s--
+        """
+        let proto = "protocol=\"application/pgp-signature\""
+        for header in [
+            "Content-Type: multipart/signed; boundary=\"s\"; boundary=\"t\"; \(proto)",
+            "Content-Type: multipart/signed; boundary=\"s\"; boundary*=\"t\"; \(proto)",
+            "Content-Type: multipart/signed; boundary=\"s\"; \(proto); protocol=\"text/plain\"",
+        ] {
+            #expect(parser.parse(Data((header + "\n" + body).utf8)) == nil)
+        }
+    }
 }
 
 @Suite("Keyserver pin set integrity")

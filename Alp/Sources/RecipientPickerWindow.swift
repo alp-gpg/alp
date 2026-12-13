@@ -36,7 +36,7 @@ enum RecipientPickerWindow {
             window.isReleasedWhenClosed = false
             window.center()
 
-            let resumed = ResumeOnce()
+            let resumed = ResumeGuard()
             // Single completion path. Tearing down contentViewController and the
             // associated observer here breaks the window → hosting controller →
             // hosted view → completion-closure → window retain cycle, so the
@@ -173,20 +173,5 @@ private final class WindowCloseObserver: NSObject, NSWindowDelegate {
 
     func windowWillClose(_: Notification) {
         onClose()
-    }
-}
-
-/// Single-shot guard so we never call the continuation twice (cancel
-/// button followed by window-close, etc.).
-private final class ResumeOnce: @unchecked Sendable {
-    private let lock = NSLock()
-    private var claimed = false
-    func claim() -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        if claimed {
-            return false
-        }
-        claimed = true
-        return true
     }
 }

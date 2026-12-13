@@ -184,7 +184,7 @@ private func runAssuanLoop() {
     while let item = readAssuanLine() {
         guard case let .text(raw) = item else {
             // GPG_ERR_ASS_SYNTAX
-            sendErr(83_886_356, "Line too long")
+            sendErr(83_886_343, "Line too long") // GPG_ERR_SOURCE_PINENTRY<<24 | GPG_ERR_ASS_LINE_TOO_LONG (263)
             continue
         }
         let line = raw.trimmingCharacters(in: .whitespaces)

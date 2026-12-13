@@ -133,7 +133,7 @@ struct GenerateKeySheet: View {
         } catch {
             errorMessage = error.localizedDescription
             // A timed-out call may still have created the key; show reality.
-            if case .xpcUnavailable = error as? GPGError { await vm.refreshKeys() }
+            if (error as? GPGError)?.outcomeUnknown == true { await vm.refreshKeys() }
         }
     }
 }

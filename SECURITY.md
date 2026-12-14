@@ -1,7 +1,8 @@
 # Security Policy
 
 Alp handles GPG key material and passphrases. Report vulnerabilities
-privately as described below.
+privately as described below. What Alp defends against, and what it does
+not, is in the [threat model](docs/THREAT-MODEL.md).
 
 ## Supported Versions
 

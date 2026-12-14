@@ -16,6 +16,13 @@ process: [BUILDING.md → Each release](BUILDING.md#each-release).
   covers the CRLF form (RFC 3156). Binary-mode signatures — common from other
   OpenPGP clients — always failed; the bug above hid that. The signed part is
   now converted back to CRLF before verification.
+- **New: invalid signatures get a warning banner.** A signature that does not
+  verify (altered message, or an expired, revoked or unknown key) shows a
+  banner at the top of the message instead of looking like unsigned mail.
+- **New: signatures from uncertified keys are marked "(unverified key)".**
+  Anyone can create a key with someone else's name and address. Unless the
+  signing key is fully or ultimately valid in your keyring, Mail now shows
+  e.g. "Signed (Bob <bob@example.org> (unverified key))".
 - **Fixed: key backup never worked.** Creating a backup failed outright on
   gpg ≥ 2.3 (an invalid `--aead` flag — all Homebrew installs are affected),
   and restoring a bundle imported its embedded revocation certificate, so a

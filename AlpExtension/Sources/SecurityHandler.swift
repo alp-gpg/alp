@@ -230,27 +230,11 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
 
             case let .inlineSigned(body):
                 let (valid, signer, signerName) = try await GPGXPCClient.shared.verify(body)
-                return MEDecodedMessage(
-                    data: data,
-                    securityInformation: verifiedSecurityInformation(
-                        valid: valid,
-                        signer: signer,
-                        signerName: signerName,
-                    ),
-                    context: nil,
-                )
+                return verifiedMessage(data, valid: valid, signer: signer, signerName: signerName)
 
             case let .mimeSignature(body, sig):
                 let (valid, signer, signerName) = try await GPGXPCClient.shared.verify(body, signature: sig)
-                return MEDecodedMessage(
-                    data: data,
-                    securityInformation: verifiedSecurityInformation(
-                        valid: valid,
-                        signer: signer,
-                        signerName: signerName,
-                    ),
-                    context: nil,
-                )
+                return verifiedMessage(data, valid: valid, signer: signer, signerName: signerName)
             }
         } catch {
             log.error("Decrypt failed")
@@ -488,6 +472,24 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
     }
 
     // MARK: – Helpers
+
+    /// A verified (not encrypted) message. An invalid signature also gets a
+    /// banner: without a signer, Mail would show it like unsigned mail.
+    nonisolated static func verifiedMessage(
+        _ data: Data, valid: Bool, signer: String?, signerName: String?,
+    ) -> MEDecodedMessage {
+        MEDecodedMessage(
+            data: data,
+            securityInformation: verifiedSecurityInformation(valid: valid, signer: signer, signerName: signerName),
+            context: nil,
+            banner: valid ? nil : MEDecodedMessageBanner(
+                title: "The signature on this message is not valid. It may have been altered, "
+                    + "or the signing key is expired, revoked or unknown.",
+                primaryActionTitle: "",
+                dismissable: true,
+            ),
+        )
+    }
 
     /// Security information for a verified (not encrypted) message. Names the
     /// signer only for a valid signature: Mail shows "Signed (<signer>)" for

@@ -88,6 +88,17 @@ extension GPGHelper {
         return (verdict.isValid, verdict.fingerprint, verdict.displayName, trust)
     }
 
+    /// The signer's name as Mail and Services show it. A key of less than
+    /// full validity is marked: anyone can make a key with Bob's user ID,
+    /// so an uncertified one must not look like Bob's.
+    static func shownSignerName(_ name: String?, _ statusText: String) -> String? {
+        guard let name else { return nil }
+        switch parseTrustLevel(from: statusText) {
+        case "ultimate", "fully": return name
+        default: return name + " (unverified key)"
+        }
+    }
+
     /// Map gpg's `TRUST_*` status line to a lowercase label. Returns nil
     /// when no trust line is present (e.g. unsigned input or gpg refused
     /// to evaluate trust). The return values match `OwnerTrust`'s title

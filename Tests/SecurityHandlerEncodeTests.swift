@@ -84,6 +84,25 @@ struct SecurityHandlerDecodeTests {
     }
 
     @Test
+    func `only an invalid signature gets a warning banner`() {
+        let data = Data("x".utf8)
+        #expect(SecurityHandler.verifiedMessage(data, valid: false, signer: nil, signerName: nil).banner != nil)
+        #expect(SecurityHandler.verifiedMessage(data, valid: true, signer: "F", signerName: "Bob").banner == nil)
+    }
+
+    @Test
+    func `a signer is marked unverified unless the key is fully or ultimately valid`() {
+        let name = "Bob <b@x>"
+        for (trust, marked) in [("ULTIMATE", false), ("FULLY", false), ("MARGINAL", true), ("UNDEFINED", true),
+                                ("NEVER", true)]
+        {
+            let shown = GPGHelper.shownSignerName(name, "[GNUPG:] TRUST_\(trust) 0 pgp\n")
+            #expect(shown == (marked ? name + " (unverified key)" : name), "\(trust)")
+        }
+        #expect(GPGHelper.shownSignerName(name, "") == name + " (unverified key)")
+    }
+
+    @Test
     func `a valid signature without a fingerprint names no signer`() {
         #expect(SecurityHandler.verifiedSecurityInformation(valid: true, signer: nil, signerName: "Bob").signers
             .isEmpty)

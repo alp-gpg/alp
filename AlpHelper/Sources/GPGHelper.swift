@@ -399,13 +399,13 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
             let (_, stderr, _) = try await runGPGRaw(args, input: data)
             let statusText = GPGHelper.gpgText(stderr)
             let verdict = signatureVerdict(from: statusText)
-            return (verdict.isValid, verdict.fingerprint, verdict.displayName)
+            return (verdict.isValid, verdict.fingerprint, Self.shownSignerName(verdict.displayName, statusText))
         } else {
             let args = ["--batch", "--verify", "--status-fd", "2"]
             let (_, stderr, _) = try await runGPGRaw(args, input: data)
             let statusText = GPGHelper.gpgText(stderr)
             let verdict = signatureVerdict(from: statusText)
-            return (verdict.isValid, verdict.fingerprint, verdict.displayName)
+            return (verdict.isValid, verdict.fingerprint, Self.shownSignerName(verdict.displayName, statusText))
         }
     }
 
@@ -1325,7 +1325,11 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         // A decrypted-but-signed message whose signature is from a revoked or
         // expired key must not present that signer as authenticated.
         let verdict = signatureVerdict(from: stderrText)
-        return (stdout, verdict.isValid ? verdict.fingerprint : nil, verdict.isValid ? verdict.displayName : nil)
+        return (
+            stdout,
+            verdict.isValid ? verdict.fingerprint : nil,
+            verdict.isValid ? Self.shownSignerName(verdict.displayName, stderrText) : nil,
+        )
     }
 
     // Pure parsers (signatureVerdict / parseColonKeyListing / formatAlgorithm)

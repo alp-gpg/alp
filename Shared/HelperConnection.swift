@@ -20,6 +20,7 @@ final class HelperConnection: @unchecked Sendable {
     static let interactiveCallTimeout: TimeInterval = 300
 
     private let machService: String
+    private let endpoint: NSXPCListenerEndpoint?
     private let interface: Protocol
     private let lock = NSLock()
     private var connection: NSXPCConnection?
@@ -31,11 +32,22 @@ final class HelperConnection: @unchecked Sendable {
     /// default full interface, the Mail extension its own reduced one.
     init(machService: String = BuildConfig.helperMachService, interface: Protocol = GPGHelperProtocol.self) {
         self.machService = machService
+        endpoint = nil
+        self.interface = interface
+    }
+
+    /// Tests: connect to an in-process anonymous listener. A Mach service that
+    /// isn't registered (CI has no helper) invalidates the connection at once,
+    /// failing every pending call before the timeout logic under test runs.
+    init(endpoint: NSXPCListenerEndpoint, interface: Protocol = GPGHelperProtocol.self) {
+        machService = ""
+        self.endpoint = endpoint
         self.interface = interface
     }
 
     private func makeConnection() -> NSXPCConnection {
-        let conn = NSXPCConnection(machServiceName: machService)
+        let conn = endpoint.map { NSXPCConnection(listenerEndpoint: $0) }
+            ?? NSXPCConnection(machServiceName: machService)
         conn.remoteObjectInterface = NSXPCInterface(with: interface)
         conn.setCodeSigningRequirement(BuildConfig.helperRequirement)
         conn.invalidationHandler = { [weak self, weak conn] in self?.invalidated(conn) }

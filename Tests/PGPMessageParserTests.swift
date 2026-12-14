@@ -583,6 +583,19 @@ struct PGPMessageParserTests {
             return
         }
     }
+
+    @Test
+    func `the signed part is canonicalized to CRLF, as Mail hands the extension LF line endings`() {
+        let lfWire = "Content-Type: multipart/signed; boundary=\"b\"; protocol=\"application/pgp-signature\"\n\n" +
+            "--b\nContent-Type: text/plain\n\nline one\r\nline two\n\n--b\n" +
+            "Content-Type: application/pgp-signature\n\n-----BEGIN PGP SIGNATURE-----\nx\n-----END PGP SIGNATURE-----\n--b--\n"
+        guard case let .mimeSignature(body, _) = parser.parse(Data(lfWire.utf8)) else {
+            Issue.record("Expected .mimeSignature")
+            return
+        }
+        // Bare LFs gain a CR; the existing CRLF is not doubled.
+        #expect(body == Data("Content-Type: text/plain\r\n\r\nline one\r\nline two\r\n".utf8))
+    }
 }
 
 @Suite("Keyserver pin set integrity")

@@ -47,6 +47,28 @@ struct GPGTamperResistanceTests {
     }
 
     @Test
+    func `a PGP/MIME signature still verifies after Mail turns CRLF into LF`() async throws {
+        let fp = try await firstSecretKeyFingerprint()
+        let entity = "Content-Type: text/plain; charset=utf-8\r\n\r\nSigned on the wire.\r\n"
+        // A binary-mode signature, as other clients send; Alp's own --textmode
+        // signatures survive the LF conversion without canonicalization.
+        let (signature, _, _) = try await helper.runGPGRaw(
+            ["--batch", "--armor", "--detach-sign", "--local-user", fp, "--output", "-"], input: Data(entity.utf8),
+        )
+        let wire =
+            try "Content-Type: multipart/signed; boundary=\"b\"; protocol=\"application/pgp-signature\"\r\n\r\n" +
+            "--b\r\n" + entity + "\r\n--b\r\nContent-Type: application/pgp-signature\r\n\r\n" +
+            #require(String(bytes: signature, encoding: .utf8)) + "\r\n--b--\r\n"
+        let asMailStoresIt = wire.replacingOccurrences(of: "\r\n", with: "\n")
+        guard case let .mimeSignature(body, sig) = PGPMessageParser().parse(Data(asMailStoresIt.utf8)) else {
+            Issue.record("Expected .mimeSignature")
+            return
+        }
+        let (valid, _, _) = try await helper._verify(body, signature: sig)
+        #expect(valid)
+    }
+
+    @Test
     func `verifying tampered detached signature returns invalid`() async throws {
         let fp = try await firstSecretKeyFingerprint()
         let body = Data("sign-me body".utf8)

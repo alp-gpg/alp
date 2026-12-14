@@ -232,10 +232,10 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
                 let (valid, signer, signerName) = try await GPGXPCClient.shared.verify(body)
                 return MEDecodedMessage(
                     data: data,
-                    securityInformation: MEMessageSecurityInformation(
-                        signers: makeSigner(signer, displayName: signerName), isEncrypted: false,
-                        signingError: valid ? nil : mailKitError(code: 1, description: "Invalid signature"),
-                        encryptionError: nil,
+                    securityInformation: verifiedSecurityInformation(
+                        valid: valid,
+                        signer: signer,
+                        signerName: signerName,
                     ),
                     context: nil,
                 )
@@ -244,10 +244,10 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
                 let (valid, signer, signerName) = try await GPGXPCClient.shared.verify(body, signature: sig)
                 return MEDecodedMessage(
                     data: data,
-                    securityInformation: MEMessageSecurityInformation(
-                        signers: makeSigner(signer, displayName: signerName), isEncrypted: false,
-                        signingError: valid ? nil : mailKitError(code: 1, description: "Invalid signature"),
-                        encryptionError: nil,
+                    securityInformation: verifiedSecurityInformation(
+                        valid: valid,
+                        signer: signer,
+                        signerName: signerName,
                     ),
                     context: nil,
                 )
@@ -488,6 +488,21 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
     }
 
     // MARK: – Helpers
+
+    /// Security information for a verified (not encrypted) message. Names the
+    /// signer only for a valid signature: Mail shows "Signed (<signer>)" for
+    /// any named signer and ignores `signingError` when one is present, so a
+    /// tampered or forged signature would render exactly like a good one.
+    nonisolated static func verifiedSecurityInformation(
+        valid: Bool, signer: String?, signerName: String?,
+    ) -> MEMessageSecurityInformation {
+        MEMessageSecurityInformation(
+            signers: valid ? makeSigner(signer, displayName: signerName) : [],
+            isEncrypted: false,
+            signingError: valid ? nil : mailKitError(code: 1, description: "Invalid signature"),
+            encryptionError: nil,
+        )
+    }
 
     private nonisolated static func makeSigner(_ fingerprint: String?, displayName: String?) -> [MEMessageSigner] {
         guard let fingerprint else { return [] }

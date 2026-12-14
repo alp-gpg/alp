@@ -1,4 +1,5 @@
 import Foundation
+import MailKit
 import Testing
 
 @Suite("SecurityHandler encode guards")
@@ -63,5 +64,28 @@ struct ComposeSignerChoiceTests {
         #expect(ComposeViewModel.preferredSigner(for: "a@e.co", available: nil, defaults: d) == "GLOBAL")
         d.set("SAVED", forKey: ComposeViewModel.defaultsKey(forSender: "a@e.co"))
         #expect(ComposeViewModel.preferredSigner(for: "a@e.co", available: nil, defaults: d) == "SAVED")
+    }
+}
+
+@Suite("SecurityHandler decode verdicts")
+struct SecurityHandlerDecodeTests {
+    @Test
+    func `an invalid signature names no signer, so Mail cannot show it as signed`() {
+        // Mail renders "Signed (<signer>)" for any named signer and ignores
+        // signingError when one is present (seen in the E2E suite: a tampered
+        // body looked exactly like a valid signature).
+        let fpr = String(repeating: "A", count: 40)
+        let bad = SecurityHandler.verifiedSecurityInformation(valid: false, signer: fpr, signerName: "Bob <b@x>")
+        #expect(bad.signers.isEmpty)
+        #expect(bad.signingError != nil)
+        let good = SecurityHandler.verifiedSecurityInformation(valid: true, signer: fpr, signerName: "Bob <b@x>")
+        #expect(good.signers.map(\.label) == ["Bob <b@x>"])
+        #expect(good.signingError == nil)
+    }
+
+    @Test
+    func `a valid signature without a fingerprint names no signer`() {
+        #expect(SecurityHandler.verifiedSecurityInformation(valid: true, signer: nil, signerName: "Bob").signers
+            .isEmpty)
     }
 }

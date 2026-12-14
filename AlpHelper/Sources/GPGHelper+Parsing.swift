@@ -85,12 +85,6 @@ extension GPGHelper {
         return (isValid, validSigFingerprint ?? signerKeyID, displayName)
     }
 
-    /// Decodes gpg `--with-colons` field escaping. gpg escapes `:`, `\`, and
-    /// control / non-printable bytes as `\xNN`. Without decoding, a UID with an
-    /// escaped colon renders as literal `\x3a`, and a crafted UID can embed
-    /// `\x0a`/`\x0d`/`\x3e` text that the downstream `<…>`-email extraction
-    /// mis-parses. Escapes are decoded to raw bytes then read back as UTF-8 so
-    /// multi-byte sequences (e.g. `\xc3\xa9` → "é") survive.
     /// gpg output as text. Lenient: one non-UTF-8 byte (a legacy Latin-1 UID)
     /// must not blank out the whole status stream or key listing — the ASCII
     /// status keywords and colon structure survive either decoding.
@@ -103,6 +97,12 @@ extension GPGHelper {
         }.joined(separator: "\n")
     }
 
+    /// Decodes gpg `--with-colons` field escaping. gpg escapes `:`, `\`, and
+    /// control / non-printable bytes as `\xNN`. Without decoding, a UID with an
+    /// escaped colon renders as literal `\x3a`, and a crafted UID can embed
+    /// `\x0a`/`\x0d`/`\x3e` text that the downstream `<…>`-email extraction
+    /// mis-parses. Escapes are decoded to raw bytes then read back as UTF-8 so
+    /// multi-byte sequences (e.g. `\xc3\xa9` → "é") survive.
     static func decodeColonField(_ field: String) -> String {
         guard field.contains("\\x") else { return field }
         var bytes: [UInt8] = []

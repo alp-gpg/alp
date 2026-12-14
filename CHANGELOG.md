@@ -5,6 +5,17 @@ process: [BUILDING.md → Each release](BUILDING.md#each-release).
 
 ## Unreleased
 
+- **Security: a tampered or forged signature was shown as valid.** For a
+  signed (not encrypted) message whose signature failed to verify, Mail still
+  showed "Signed (<name>)", because Alp named the signer and Mail ignores the
+  error once a signer is named. Anyone able to change a signed message in
+  transit could alter its content and keep the "Signed" label. Alp now names
+  a signer only for a valid signature; an invalid one shows no signer.
+- **Fixed: PGP/MIME signatures from other clients never verified.** Mail hands
+  the extension messages with LF line endings, while a detached signature
+  covers the CRLF form (RFC 3156). Binary-mode signatures — common from other
+  OpenPGP clients — always failed; the bug above hid that. The signed part is
+  now converted back to CRLF before verification.
 - **Fixed: key backup never worked.** Creating a backup failed outright on
   gpg ≥ 2.3 (an invalid `--aead` flag — all Homebrew installs are affected),
   and restoring a bundle imported its embedded revocation certificate, so a

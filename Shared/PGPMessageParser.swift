@@ -64,12 +64,26 @@ struct PGPMessageParser {
         return body.isEmpty ? nil : .mime(ciphertext: Data(bytes[body]))
     }
 
+    /// Every bare LF becomes CRLF; existing CRLFs and lone CRs stay as they are.
+    static func canonicalCRLF(_ bytes: ArraySlice<UInt8>) -> Data {
+        var out = Data(capacity: bytes.count + bytes.count / 32)
+        var previous: UInt8 = 0
+        for byte in bytes {
+            if byte == 0x0A, previous != 0x0D { out.append(0x0D) }
+            out.append(byte)
+            previous = byte
+        }
+        return out
+    }
+
     /// RFC 3156 §5: exactly two parts — the signed entity, then the detached
     /// signature. The signed part is returned byte-for-byte (headers, body and
     /// exact CRLFs, minus the CRLF belonging to the closing delimiter): any
     /// stripping, trimming or String round-tripping changes the hashed bytes
     /// and makes genuinely valid signatures (Thunderbird, GnuPG, Proton) read
-    /// as "Invalid signature".
+    /// as "Invalid signature". The one change is canonical line endings
+    /// (§5, "converted to its canonical form"): Mail hands the extension
+    /// messages with LF line endings, and the signature covers CRLF.
     private func parseSigned(_ top: Entity, _ bytes: [UInt8]) -> PGPContent? {
         guard top.params["protocol"]?.lowercased() == "application/pgp-signature",
               let parts = top.parts(in: bytes), parts.count == 2,
@@ -80,7 +94,7 @@ struct PGPMessageParser {
         guard Data(bytes[sigBody]).starts(with: Data(Self.beginPGPSignature.utf8)),
               let sig = Self.armorBlock(Data(bytes[sigBody]), begin: Self.beginPGPSignature, end: Self.endPGPSignature)
         else { return nil }
-        return .mimeSignature(body: Data(bytes[parts[0]]), signature: sig)
+        return .mimeSignature(body: Self.canonicalCRLF(bytes[parts[0]]), signature: sig)
     }
 
     // MARK: – Inline PGP

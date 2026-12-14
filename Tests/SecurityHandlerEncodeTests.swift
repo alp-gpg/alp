@@ -15,6 +15,15 @@ struct SecurityHandlerEncodeTests {
     }
 
     @Test
+    func `a reply to encrypted mail is sent only encrypted`() {
+        #expect(ComposeHandler.blocksSend(originalEncryption: .encrypted, shouldEncrypt: false))
+        #expect(!ComposeHandler.blocksSend(originalEncryption: .encrypted, shouldEncrypt: true))
+        #expect(!ComposeHandler.blocksSend(originalEncryption: .notEncrypted, shouldEncrypt: false))
+        #expect(!ComposeHandler.blocksSend(originalEncryption: .unknown, shouldEncrypt: false))
+        #expect(!ComposeHandler.blocksSend(originalEncryption: nil, shouldEncrypt: false))
+    }
+
+    @Test
     func `sign requested without a signer throws instead of returning an unsigned isSigned result`() async {
         // Audit #6: encrypt+sign with a nil signer used to encrypt unsigned yet report isSigned.
         for encrypt in [false, true] {

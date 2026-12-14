@@ -25,6 +25,11 @@ process: [BUILDING.md → Each release](BUILDING.md#each-release).
   a signed draft: Mail then saved nothing more and stopped fetching mail until
   it was force-quit. A sign-only draft is now saved unsigned and signed when
   you send it. Encrypted drafts are unchanged.
+- **Security: a reply to an encrypted message could be sent unencrypted.**
+  Mail's Encrypt toggle keeps its last state instead of following the
+  message you reply to, so a reply quoting decrypted text could go out in
+  plaintext. Alp now stops such a send and says why; turn on Encrypt, or
+  choose Send Anyway in Mail's dialog.
 - **New: invalid signatures get a warning banner.** A signature that does not
   verify (altered message, or an expired, revoked or unknown key) shows a
   banner at the top of the message instead of looking like unsigned mail.

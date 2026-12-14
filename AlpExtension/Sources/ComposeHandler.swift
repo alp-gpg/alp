@@ -65,6 +65,34 @@ final class ComposeHandler: NSObject, MEComposeSessionHandler {
         return vc
     }
 
+    /// Refuses to send a reply to (or forward of) an encrypted message without
+    /// encryption: it quotes the decrypted text. Mail's Encrypt toggle keeps its
+    /// last state rather than following the original, and MailKit gives the
+    /// extension no way to switch it on, so blocking is the only safeguard.
+    /// nonisolated: Mail calls the handler from its XPC queue (see below).
+    nonisolated func allowMessageSendForSession(
+        _ session: MEComposeSession,
+        completion: @escaping (Error?) -> Void,
+    ) {
+        let context = session.composeContext
+        guard Self.blocksSend(
+            originalEncryption: context.originalMessage?.encryptionState,
+            shouldEncrypt: context.shouldEncrypt,
+        ) else {
+            completion(nil)
+            return
+        }
+        completion(MEComposeSessionError(.invalidBody, userInfo: [
+            NSLocalizedDescriptionKey: String(
+                localized: "This quotes an encrypted message. Turn on Encrypt to send it, or remove the recipients without a PGP key.",
+            ),
+        ]))
+    }
+
+    nonisolated static func blocksSend(originalEncryption: MEMessageEncryptionState?, shouldEncrypt: Bool) -> Bool {
+        originalEncryption == .encrypted && !shouldEncrypt
+    }
+
     /// Mail invokes this as the user edits To/Cc/Bcc. Recompute recipient key
     /// availability live — the toolbar panel's `.task` only fires when the
     /// panel (re)appears, so without this `missingKeyEmails` goes stale (§1.4)

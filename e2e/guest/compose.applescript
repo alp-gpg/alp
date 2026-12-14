@@ -25,11 +25,16 @@ on run argv
 		delay 1
 	end repeat
 	tell application "System Events" to tell process "Mail"
-		keystroke "n" using command down
-		repeat 20 times -- the first compose window after launch can take seconds
-			delay 0.5
+		-- Right after Mail comes to the front a ⌘N can be lost: try twice.
+		repeat 2 times
+			keystroke "n" using command down
+			repeat 20 times -- the first compose window after launch can take seconds
+				delay 0.5
+				if exists window "New Message" then exit repeat
+			end repeat
 			if exists window "New Message" then exit repeat
 		end repeat
+		if not (exists window "New Message") then error "compose: no new message window opened"
 		delay 1
 	end tell
 	-- The Bcc field's visibility sticks across windows (View > Bcc Address Field).

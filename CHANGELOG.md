@@ -16,6 +16,10 @@ process: [BUILDING.md → Each release](BUILDING.md#each-release).
   covers the CRLF form (RFC 3156). Binary-mode signatures — common from other
   OpenPGP clients — always failed; the bug above hid that. The signed part is
   now converted back to CRLF before verification.
+- **Fixed: decrypted PGP/MIME messages showed an empty body.** gpg returns
+  the decrypted part with the CRLF line endings senders encrypt (RFC 3156),
+  while Mail hands the extension LF-only messages; in the mixed result Mail
+  found no body. The decrypted part now takes the message's line endings.
 - **New: invalid signatures get a warning banner.** A signature that does not
   verify (altered message, or an expired, revoked or unknown key) shows a
   banner at the top of the message instead of looking like unsigned mail.

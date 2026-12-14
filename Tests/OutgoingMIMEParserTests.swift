@@ -151,6 +151,18 @@ struct OutgoingMIMEParserMergeTests {
         #expect(text.contains("\nMIME-Version: 1.0\n"))
     }
 
+    @Test
+    func `a CRLF entity from gpg is spliced into an LF message with LF line endings`() throws {
+        let lfOriginal = Data("To: c@d.co\nContent-Type: multipart/encrypted; boundary=\"X\"\n\n--X\n(parts)\n--X--\n"
+            .utf8)
+        let entity = Data("Content-Type: text/plain; charset=utf-8\r\n\r\nhello\r\n".utf8)
+        let text = try #require(String(
+            bytes: OutgoingMIMEParser.mergingEnvelope(of: lfOriginal, withEntity: entity), encoding: .utf8,
+        ))
+        #expect(!text.contains("\r"))
+        #expect(text.hasSuffix("Content-Type: text/plain; charset=utf-8\n\nhello\n"))
+    }
+
     /// The encrypted message as Mail hands it to decode — full envelope plus
     /// the multipart/encrypted framing.
     private let original = Data(

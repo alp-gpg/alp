@@ -149,6 +149,10 @@ enum OutgoingMIMEParser {
         // outerHeaders with it, so hardcoded CRLF here would produce a
         // mixed-EOL header block for bare-LF messages (see detectEOL).
         let eol = detectEOL(in: original)
+        // gpg returns the entity as encrypted: CRLF (RFC 3156) from almost
+        // every sender. Mail hands decode LF-only messages, and in a mixed
+        // result finds no header/body boundary: the body showed empty.
+        let entity = normalizingEOL(entity, to: eol)
         var out = envelope.outerHeaders
         out.append(Data("\(eol)MIME-Version: 1.0\(eol)".utf8))
         if let inner = fullMessageEntity(entity) {

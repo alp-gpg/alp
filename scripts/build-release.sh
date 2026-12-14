@@ -18,7 +18,7 @@
 #                               Create once: xcrun notarytool store-credentials alp-notary \
 #                                 --apple-id you@example.com --team-id 3G6WR6H4M5
 #   APPLE_TEAM_ID             — Team ID for the archive (default 3G6WR6H4M5; not secret)
-#   RELEASE_VALID_DAYS        — how long the signed release.json stays valid (default 30);
+#   RELEASE_VALID_DAYS        — how long the signed release.json stays valid (default 90);
 #                               after that the updater ignores it, so re-sign before then
 set -euo pipefail
 
@@ -34,7 +34,7 @@ APPLE_TEAM_ID="${APPLE_TEAM_ID:-3G6WR6H4M5}"
 # exported: only the signing step below receives it, never xcodebuild & co.
 UPDATE_KEY="${ALP_UPDATE_PRIVATE_KEY:-$(security find-generic-password -s alp-update -w 2>/dev/null || true)}"
 unset ALP_UPDATE_PRIVATE_KEY
-RELEASE_VALID_DAYS="${RELEASE_VALID_DAYS:-30}"
+RELEASE_VALID_DAYS="${RELEASE_VALID_DAYS:-90}"
 
 # Fail before the long build + notarization, not after it.
 : "${DEVELOPER_ID_APPLICATION:?DEVELOPER_ID_APPLICATION is not set}"

@@ -7,6 +7,14 @@ struct SecurityHandlerEncodeTests {
     private let raw = Data("To: a@b.co\r\nSubject: s\r\nContent-Type: text/plain\r\n\r\nbody\r\n".utf8)
 
     @Test
+    func `a sign-only draft is not signed, an encrypted draft and a sent message are`() {
+        #expect(!SecurityHandler.signsNow(state: .draft, shouldSign: true, shouldEncrypt: false))
+        #expect(SecurityHandler.signsNow(state: .draft, shouldSign: true, shouldEncrypt: true))
+        #expect(SecurityHandler.signsNow(state: .sending, shouldSign: true, shouldEncrypt: false))
+        #expect(!SecurityHandler.signsNow(state: .sending, shouldSign: false, shouldEncrypt: true))
+    }
+
+    @Test
     func `sign requested without a signer throws instead of returning an unsigned isSigned result`() async {
         // Audit #6: encrypt+sign with a nil signer used to encrypt unsigned yet report isSigned.
         for encrypt in [false, true] {

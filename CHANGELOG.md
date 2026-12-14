@@ -20,6 +20,11 @@ process: [BUILDING.md → Each release](BUILDING.md#each-release).
   the decrypted part with the CRLF line endings senders encrypt (RFC 3156),
   while Mail hands the extension LF-only messages; in the mixed result Mail
   found no body. The decrypted part now takes the message's line endings.
+- **Fixed: Mail could stop responding while you wrote a signed message.**
+  Alp signed drafts too, and Mail's message store deadlocks when it autosaves
+  a signed draft: Mail then saved nothing more and stopped fetching mail until
+  it was force-quit. A sign-only draft is now saved unsigned and signed when
+  you send it. Encrypted drafts are unchanged.
 - **New: invalid signatures get a warning banner.** A signature that does not
   verify (altered message, or an expired, revoked or unknown key) shows a
   banner at the top of the message instead of looking like unsigned mail.

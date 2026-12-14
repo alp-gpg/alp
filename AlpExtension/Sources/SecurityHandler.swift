@@ -68,6 +68,14 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
 
     // MARK: – MEMessageEncoder
 
+    /// Whether to sign this message now. A sign-only draft is passed through
+    /// unsigned: it is plaintext either way and is signed when sent, and Mail's
+    /// message store deadlocks on autosaving a `multipart/signed` draft (seen on
+    /// macOS 26.6). An encrypted draft is still signed and encrypted.
+    nonisolated static func signsNow(state: MEMessageState, shouldSign: Bool, shouldEncrypt: Bool) -> Bool {
+        shouldSign && (shouldEncrypt || state != .draft)
+    }
+
     nonisolated func getEncodingStatus(
         for message: MEMessage,
         composeContext: MEComposeContext,
@@ -152,8 +160,10 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
         let contextID = composeContext.contextID
         // Sign/encrypt decision = Mail's native security UI (source of truth).
         // The popover only contributes the signer key + inline-PGP choice.
-        let shouldSign = composeContext.shouldSign
         let shouldEncrypt = composeContext.shouldEncrypt
+        let shouldSign = Self.signsNow(
+            state: message.state, shouldSign: composeContext.shouldSign, shouldEncrypt: shouldEncrypt,
+        )
         nonisolated(unsafe) let handler = completionHandler
 
         Task.detached {

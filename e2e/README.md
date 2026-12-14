@@ -10,7 +10,12 @@ incoming mail. Nothing touches your own Mail, keychain or `~/.gnupg`.
 scripts/e2e.sh              # build a Developer ID copy of HEAD, then test it
 scripts/e2e.sh path/Alp.app # test an existing build
 ALP_E2E_KEEP=1 scripts/e2e.sh   # keep the VM clone to inspect a failure
+ALP_E2E_SETUP_ONLY=1 scripts/e2e.sh path/Alp.app  # install, print the ssh line, stop
+ALP_E2E_GRAPHICS=1 scripts/e2e.sh   # show the VM window
 ```
+
+A full run takes about 15 minutes and ends with `E2E PASSED` or a list of
+failed checks.
 
 Needs an Apple Silicon Mac, Tart, the golden VM below, and the Developer ID
 signing setup from `scripts/build-release.sh` (development-signed builds carry
@@ -44,6 +49,29 @@ run on GitHub-hosted runners: they cannot host macOS VMs.
 | R13 | read | inline encrypted + signed decrypts and shows both                                                                        |
 | R14 | read | mail signed with Alice's own key is not marked "unverified"                                                              |
 | R15 | read | EFAIL direct exfiltration (attacker HTML around an encrypted part, MIME and inline): nothing decrypted, nothing leaked   |
+
+## When a run fails
+
+- Re-run the failing step by hand in a kept clone (`ALP_E2E_SETUP_ONLY=1`,
+  then ssh in and call the scripts in `~/e2e/`) instead of full runs.
+- The run stops at the first Mail hang and prints why. `e2e/guest/stuck.sh`
+  detects the deadlock of Mail's message store (see the CHANGELOG entry on
+  signed drafts) from a spindump, which is why the VM needs passwordless
+  `sudo` (the Tart images have it).
+- Mail quirks the guest scripts work around, worth knowing before changing
+  them:
+  - Keyboard focus in a compose window follows only Tab, so fields are filled
+    in Tab order. Setting AXFocused or clicking a field looks like it works
+    but doesn't.
+  - `activate` from SSH is ignored while another app is in front (Finder after
+    boot); `front.applescript` hides that app first.
+  - System Events finds windows by name: a renamed or stray "New Message"
+    window breaks the next step, so compose discards strays first.
+  - Never press ⌘D blindly; it can start Dictation. Use `discard.applescript`.
+  - Mail's Encrypt and Sign toggles and the Bcc field keep their last state
+    across windows; scenarios set them explicitly.
+  - Files under `/tmp` with a `.bin` extension are typed as MacBinary; attach
+    from `~/e2e/` with a neutral extension.
 
 ## Golden image (one-time)
 

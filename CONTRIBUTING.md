@@ -48,6 +48,14 @@ an unreachable helper is a failure rather than a skip. One test briefly adds a
 throwaway passphrase-less key to your real keyring (to exercise decrypt without
 a pinentry prompt) and deletes it again afterwards.
 
+`scripts/e2e.sh` is the end-to-end suite: real Mail, extension, helper and gpg
+in a throwaway macOS VM, checking what Mail sends and what it shows. It needs
+an Apple Silicon Mac, Tart, a prepared golden VM and Developer ID signing, so
+it is a maintainer tool, not part of CI. Run it before a release and after
+changes to encode/decode, MIME handling or the compose handler; unit tests
+cannot see how Mail itself treats Alp's output. Setup and scenarios are in
+[e2e/README.md](e2e/README.md).
+
 ## Code Style
 
 - **SwiftLint** and **SwiftFormat** are configured via `.swiftlint.yml` and `.swiftformat`. CI enforces both.

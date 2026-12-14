@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+ <key>PayloadType</key><string>Configuration</string>
+ <key>PayloadVersion</key><integer>1</integer>
+ <key>PayloadIdentifier</key><string>test.alp.e2e.mail</string>
+ <key>PayloadUUID</key><string>1A4DBE21-64D5-4AE3-9EFB-8F401CB4ABE5</string>
+ <key>PayloadDisplayName</key><string>Alp E2E test mail account</string>
+ <key>PayloadScope</key><string>User</string>
+ <key>PayloadContent</key><array><dict>
+  <key>PayloadType</key><string>com.apple.mail.managed</string>
+  <key>PayloadVersion</key><integer>1</integer>
+  <key>PayloadIdentifier</key><string>test.alp.e2e.mail.alice</string>
+  <key>PayloadUUID</key><string>DBF233C1-8A40-47F1-824D-ADE0C1845A60</string>
+  <key>PayloadDisplayName</key><string>Alice Test</string>
+  <key>EmailAccountDescription</key><string>Alice Test</string>
+  <key>EmailAccountName</key><string>Alice Test</string>
+  <key>EmailAccountType</key><string>EmailTypePOP</string>
+  <key>EmailAddress</key><string>alice@alp.test</string>
+  <key>IncomingMailServerHostName</key><string>127.0.0.1</string>
+  <key>IncomingMailServerPortNumber</key><integer>1110</integer>
+  <key>IncomingMailServerUseSSL</key><false/>
+  <key>IncomingMailServerAuthentication</key><string>EmailAuthPassword</string>
+  <key>IncomingMailServerUsername</key><string>test</string>
+  <key>IncomingPassword</key><string>test</string>
+  <key>OutgoingMailServerHostName</key><string>127.0.0.1</string>
+  <key>OutgoingMailServerPortNumber</key><integer>1025</integer>
+  <key>OutgoingMailServerUseSSL</key><false/>
+  <key>OutgoingMailServerAuthentication</key><string>EmailAuthNone</string>
+ </dict></array>
+</dict></plist>

@@ -1,0 +1,303 @@
+#!/usr/bin/env bash
+#
+# End-to-end tests: real Mail + the Alp extension + helper + gpg, in a
+# throwaway clone of a prepared Tart VM (see e2e/README.md for the one-time
+# golden image). Nothing here touches your own Mail, keychain or ~/.gnupg.
+#
+#   scripts/e2e.sh            build a Developer ID copy of HEAD, then test it
+#   scripts/e2e.sh <Alp.app>  test an existing build
+#   ALP_E2E_KEEP=1            keep the VM clone afterwards for debugging
+#   ALP_E2E_SETUP_ONLY=1      install, then stop before the scenarios (implies KEEP)
+#   ALP_E2E_GRAPHICS=1        show the VM window
+#
+set -euo pipefail
+# bash reads a script as it runs it; one braced block is parsed whole first,
+# so editing this file during a run cannot corrupt the run.
+{
+cd "$(dirname "$0")/.."
+
+GOLDEN=${ALP_E2E_GOLDEN:-alp-e2e-26-golden}
+KEY=${ALP_E2E_KEY:-$HOME/.config/alp-e2e/id_ed25519}
+TEAM=${APPLE_TEAM_ID:-3G6WR6H4M5}
+# The golden image registered the helper for this build number; reusing it
+# avoids a re-registration (and its approval prompt) on every run.
+# shortcut: helper plist changes are not exercised; refresh the golden image when the plist changes.
+E2E_VERSION=0.9.99
+RUN="alp-e2e-run-$$"
+STAGE=$(mktemp -d "${TMPDIR:-/tmp}/alp-e2e.XXXXXX")
+
+for tool in tart ssh python3; do command -v "$tool" >/dev/null || { echo "missing: $tool" >&2; exit 2; }; done
+[[ -f "$KEY" ]] || { echo "missing VM SSH key $KEY (see e2e/README.md)" >&2; exit 2; }
+tart list | awk '{print $2}' | grep -qx "$GOLDEN" || { echo "missing golden VM $GOLDEN (see e2e/README.md)" >&2; exit 2; }
+
+APP=${1:-}
+if [[ -z "$APP" ]]; then
+    echo "==> Building Developer ID copy of $(git rev-parse --short HEAD)"
+    tuist generate --no-open >/dev/null
+    xcodebuild archive -workspace Alp.xcworkspace -scheme Alp -configuration Release \
+        -archivePath "$STAGE/Alp.xcarchive" -destination 'generic/platform=macOS' -allowProvisioningUpdates \
+        CURRENT_PROJECT_VERSION=$E2E_VERSION MARKETING_VERSION=$E2E_VERSION DEVELOPMENT_TEAM="$TEAM" -quiet
+    xcodebuild -exportArchive -archivePath "$STAGE/Alp.xcarchive" -exportPath "$STAGE/export" \
+        -allowProvisioningUpdates -exportOptionsPlist scripts/ExportOptions.plist -quiet
+    git checkout -- Alp/Resources/Localizable.xcstrings 2>/dev/null || true
+    APP="$STAGE/export/Alp.app"
+fi
+[[ -d "$APP" ]] || { echo "no app at $APP" >&2; exit 2; }
+ditto -c -k --keepParent "$APP" "$STAGE/Alp.zip"
+cp e2e/guest/* "$STAGE/"
+
+cleanup() {
+    if [[ -n "${ALP_E2E_KEEP:-}" ]]; then
+        echo "kept VM $RUN running at ${IP:-?} (tart stop/delete $RUN when done)"
+        return
+    fi
+    tart stop "$RUN" >/dev/null 2>&1 || true
+    tart delete "$RUN" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+echo "==> Booting $RUN from $GOLDEN"
+tart clone "$GOLDEN" "$RUN"
+GRAPHICS=--no-graphics; [[ -n "${ALP_E2E_GRAPHICS:-}" ]] && GRAPHICS=
+tart run "$RUN" $GRAPHICS --dir="e2e:$STAGE" >/dev/null 2>&1 &
+IP=$(tart ip "$RUN" --wait 120)
+# Keepalives: a guest that stops answering must fail the step, not hang the run.
+vm() { ssh -i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+    -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "admin@$IP" "$@"; }
+for _ in $(seq 1 60); do vm true 2>/dev/null && break; sleep 2; done
+vm true || { echo "error: VM $RUN did not answer over SSH" >&2; exit 1; }
+
+echo "==> Installing build and test tools"
+vm 'set -e
+S="/Volumes/My Shared Files/e2e"
+osascript -e "tell application \"Mail\" to quit" >/dev/null 2>&1 || true
+osascript -e "tell application \"Alp\" to quit" >/dev/null 2>&1 || true
+# Delete, never move: the registered helper follows a moved bundle and would
+# keep running the old binary from wherever it went.
+/bin/rm -rf /Applications/Alp.app
+ditto -x -k "$S/Alp.zip" /Applications
+codesign --verify --deep --strict /Applications/Alp.app
+/usr/bin/pkill -x AlpHelper || true # launchd restarts it from the new bundle on demand
+# Register the new bundle now: Mail keeps "Alp enabled" from the golden image
+# but shows no security toggles until PlugInKit knows the replaced extension.
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f -R /Applications/Alp.app
+pluginkit -a /Applications/Alp.app/Contents/PlugIns/AlpExtension.appex
+for _ in $(seq 1 30); do pluginkit -m -i app.alp.Alp.extension | grep -q app.alp && break; sleep 1; done
+pluginkit -m -i app.alp.Alp.extension | grep -q app.alp || { echo "Alp extension did not register" >&2; exit 1; }
+cp "$S"/*.applescript "$S"/*.py "$S"/*.sh ~/e2e/
+nohup ~/e2e/start-mailpit.sh >~/e2e/mailpit.log 2>&1 &
+# Stand-in attacker server for the EFAIL scenarios: requests land in leak.log.
+mkdir -p /tmp/leakroot && (cd /tmp/leakroot && nohup /usr/bin/python3 -m http.server 8099 --bind 127.0.0.1 >/tmp/leak.log 2>&1 &)
+for _ in $(seq 1 20); do curl -sf -X DELETE http://127.0.0.1:8025/api/v1/messages >/dev/null && break; sleep 1; done
+curl -sf http://127.0.0.1:8025/api/v1/messages >/dev/null || { echo "install: Mailpit did not start" >&2; exit 1; }
+open -a Mail
+sleep 5'
+
+if [[ -n "${ALP_E2E_SETUP_ONLY:-}" ]]; then
+    ALP_E2E_KEEP=1
+    echo "==> Ready: ssh -i $KEY admin@$IP (VM $RUN)"
+    exit 0
+fi
+
+FAILED=0
+pass() { echo "  ok   $1"; }
+fail() { echo "  FAIL $1"; FAILED=$((FAILED + 1)); }
+expect() { # <name> <haystack> <needle>
+    if grep -qF -- "$3" <<<"$2"; then pass "$1"; else fail "$1 (wanted '$3')"; echo "$2" | sed 's/^/       | /'; fi
+}
+refuse() { # <name> <haystack> <needle>
+    if grep -qF -- "$3" <<<"$2"; then fail "$1 (must not contain '$3')"; echo "$2" | sed 's/^/       | /'; else pass "$1"; fi
+}
+
+# Stop at the first Mail hang, with evidence, instead of failing every later
+# check. stuck.sh catches a deadlocked message store before the UI freezes.
+alive() { # <after-step>
+    local why
+    why=$(vm 'sh ~/e2e/stuck.sh && osascript -e "with timeout of 20 seconds" \
+        -e "tell application \"Mail\" to check for new mail" -e "end timeout" >/dev/null 2>&1' 2>&1) && return
+    fail "Mail stopped responding after $1"
+    echo "$why" | sed 's/^/       | /'
+    echo "E2E FAILED ($FAILED)"
+    exit 1
+}
+
+# send <subject> <marker> <to> <bcc> <sign on|off> <encrypt on|off> [<text> [<file>]]:
+# compose by typing (pasting text and a file if given), then send.sh.
+send() {
+    local subject=$1 marker=$2 to=$3 bcc=$4 sign=$5 enc=$6 text=${7:-} file=${8:-}
+    vm "osascript ~/e2e/compose.applescript '$subject' '$marker' '$to' '$bcc' >/dev/null
+        [ -z '$text$file' ] || osascript ~/e2e/paste.applescript '$subject' '$file' '$text'
+        sh ~/e2e/send.sh '$subject' '$marker' $sign $enc '$text' '$file'" || true # a failed step fails its checks, not the run
+}
+receive() { # <kind> <subject>: inject, then print Mail's rendering
+    vm "/usr/bin/python3 ~/e2e/inject.py $1 '$2' >/dev/null && osascript ~/e2e/read.applescript '$2' 2>&1" || true
+}
+
+echo "==> Send path"
+out=$(send "E2E S1 sign+encrypt" "marker-s1-secret" bob@alp.test "" on on)
+expect "S1 toggles on" "$out" "encrypt value=1"
+expect "S1 PGP/MIME encrypted" "$out" "content_type=multipart/encrypted"
+expect "S1 no plaintext on the wire" "$out" "plaintext_on_wire=false"
+expect "S1 Bob decrypts" "$out" "decrypt_ok=true"
+expect "S1 body intact" "$out" "decrypted_has_marker=true"
+expect "S1 signed by Alice" "$out" "signed_by_alice=true"
+expect "S1 encrypted to Bob + self" "$out" "enc_to_count=2"
+alive S1
+
+out=$(send "E2E S2 sign only" "marker-s2-visible" bob@alp.test "" on off)
+expect "S2 PGP/MIME signed" "$out" "content_type=multipart/signed"
+expect "S2 signature verifies" "$out" "signed_by_alice=true"
+alive S2
+
+vm 'eval "$(/opt/homebrew/bin/brew shellenv)"; H=~/e2e/carol-gnupg; [ -d $H ] || { mkdir -m 700 $H
+    gpg --homedir $H --batch -q --pinentry-mode loopback --passphrase "" --quick-gen-key "Carol Test <carol@alp.test>" default default never
+    gpg --homedir $H --export | gpg -q --import; }' >/dev/null 2>&1
+out=$(send "E2E S3 bcc hidden" "marker-s3-secret" bob@alp.test carol@alp.test on on)
+expect "S3 encrypted" "$out" "content_type=multipart/encrypted"
+expect "S3 three recipients (Bob, Carol, self)" "$out" "enc_to_count=3"
+expect "S3 Bcc key ID hidden" "$out" "enc_to_hidden=1"
+alive S3
+out=$(vm "osascript ~/e2e/compose.applescript 'E2E S4 no key' x nokey@alp.test >/dev/null
+    osascript ~/e2e/toggle.applescript 'E2E S4 no key' encrypt on
+    osascript ~/e2e/discard.applescript 'E2E S4 no key'" || true)
+expect "S4 encrypt unavailable without the recipient's key" "$out" "encrypt value=0 enabled=false"
+alive S4
+# draft <subject> <sign on|off> <encrypt on|off>: save a draft, wait past one autosave, and
+# count files under ~/Library/Mail holding its body in plaintext.
+draft() {
+    vm "osascript ~/e2e/compose.applescript '$1' 'marker-$1' bob@alp.test >/dev/null
+        osascript ~/e2e/toggle.applescript '$1' 'digitally sign' $2
+        osascript ~/e2e/toggle.applescript '$1' encrypt $3
+        osascript -e 'tell application \"System Events\" to tell process \"Mail\"' \
+            -e 'click menu item \"Save\" of menu \"File\" of menu bar 1' -e 'end tell' >/dev/null
+        sleep 35
+        echo plaintext_copies=\$(grep -rla 'marker-$1' ~/Library/Mail | wc -l | tr -d ' ')
+        osascript ~/e2e/discard.applescript '$1'" || true
+}
+# Control first: without encryption the draft must be on disk, or the check
+# below would pass because nothing was saved at all.
+out=$(draft "E2E S7 control" off off)
+expect "S7 control: a plain draft is stored" "$out" "plaintext_copies=1"
+alive S7
+out=$(draft "E2E S7 draft" on on)
+expect "S7 encrypt was on" "$out" "encrypt value=1"
+expect "S7 no plaintext copy of an encrypted draft" "$out" "plaintext_copies=0"
+alive S7
+# Mail's message store deadlocked autosaving a signed draft; Alp now leaves
+# sign-only drafts unsigned.
+out=$(draft "E2E S8 signed draft" on off)
+expect "S8 sign was on" "$out" "digitally sign value=1"
+expect "S8 the draft is stored" "$out" "plaintext_copies=1"
+alive S8
+
+echo "==> Read path"
+out=$(receive signed "E2E R1 signed by Bob")
+expect "R1 shows Bob's signature" "$out" "Signed (Bob Test <bob@alp.test>"
+expect "R1 Bob's uncertified key is marked unverified" "$out" "<bob@alp.test> (unverified key)"
+alive R1
+# A "not signed" verdict also appears when the extension never decoded the
+# message, so negative checks count only once R1 proved decoding works.
+grep -qF "Signed (Bob Test" <<<"$out" && decoding=1 || decoding=0
+refuse_decoded() { # like refuse, but inconclusive (failed) without a live extension
+    if [ "$decoding" = 1 ]; then refuse "$@"; else fail "$1 (inconclusive: R1 saw no decoding)"; fi
+}
+out=$(receive tampered "E2E R2 tampered")
+expect "R2 message read" "$out" "tampered test message"
+refuse_decoded "R2 tampered body is not shown as signed" "$out" "Signed (Bob"
+expect "R2 warning banner" "$out" "signature on this message is not valid"
+alive R2
+out=$(receive forged-uid "E2E R3 forged user ID")
+refuse_decoded "R3 unsigned mail from a GOODSIG user ID is not signed" "$out" "Signed"
+expect "R3 still decrypts" "$out" "This is an encrypted test message."
+alive R3
+out=$(receive encrypted "E2E R4 encrypted+signed")
+expect "R4 decrypted" "$out" "This is an encrypted test message."
+expect "R4 signed by Bob" "$out" "Bob Test <bob@alp.test>"
+alive R4
+# Mail's Encrypt toggle keeps its last state, so a reply can start unencrypted:
+# Alp must refuse to send it in plaintext (Mail offers Cancel / Send Anyway).
+out=$(vm "osascript ~/e2e/reply.applescript 'E2E R4 encrypted+signed' marker-s6-secret
+    sh ~/e2e/send.sh 'Re: E2E R4 encrypted+signed' marker-s6-secret on off
+    osascript -e 'tell application \"System Events\" to tell process \"Mail\"' \
+        -e 'set s to sheet 1 of (first window whose name starts with \"Re: E2E R4\")' \
+        -e 'set t to value of every static text of s' -e 'click button \"Cancel\" of s' -e 'return t' -e 'end tell'" 2>&1 || true)
+expect "S6 a plaintext reply to encrypted mail is not sent" "$out" "no message with subject 'Re: E2E R4"
+expect "S6 Alp says why" "$out" "This quotes an encrypted message"
+out=$(vm "sh ~/e2e/send.sh 'Re: E2E R4 encrypted+signed' marker-s6-secret on on" || true)
+expect "S6 reply sent encrypted" "$out" "plaintext_on_wire=false"
+expect "S6 Bob decrypts the reply" "$out" "decrypted_has_marker=true"
+alive S6
+out=$(receive plain "E2E R5 plain")
+expect "R5 message read" "$out" "Plain test message."
+refuse_decoded "R5 plain mail claims no signature" "$out" "Signed"
+alive R5
+out=$(receive self-signed "E2E R14 signed by Alice herself")
+expect "R14 Alice's own key shows as signed" "$out" "Signed (Alice Test <alice@alp.test>)"
+refuse "R14 an ultimately valid key is not marked unverified" "$out" "unverified"
+refuse "R14 no warning banner on a valid signature" "$out" "signature on this message is not valid"
+alive R14
+out=$(receive mismatch "E2E R6 From Bob, signed by Eve")
+refuse_decoded "R6 Eve's signature is not shown as Bob's" "$out" "Signed (Bob"
+alive R6
+for k in unknown-key expired-key revoked-key; do
+    out=$(receive $k "E2E R7 $k")
+    expect "R7 $k: message read" "$out" "This is a signed test message."
+    refuse_decoded "R7 $k: not shown as signed" "$out" "Signed"
+    expect "R7 $k: warning banner" "$out" "signature on this message is not valid"
+    alive "R7 $k"
+done
+out=$(receive enc-unsigned "E2E R8 encrypted, unsigned")
+expect "R8 shown as encrypted" "$out" "Encrypted"
+refuse_decoded "R8 not shown as signed" "$out" "Signed"
+alive R8
+out=$(receive nested "E2E R9 signed part inside mixed")
+expect "R9 message read" "$out" "Attacker text outside the signature."
+refuse_decoded "R9 a signed inner part does not sign the message" "$out" "Signed"
+alive R9
+out=$(receive inline-signed "E2E R10 inline clearsigned")
+expect "R10 inline signature shown" "$out" "Signed (Bob Test <bob@alp.test>"
+alive R10
+out=$(receive inline-tampered "E2E R11 inline tampered")
+expect "R11 message read" "$out" "TAMPERED"
+refuse_decoded "R11 tampered inline text is not signed" "$out" "Signed"
+expect "R11 warning banner" "$out" "signature on this message is not valid"
+alive R11
+out=$(receive inline-wrapped "E2E R12 text before a clearsigned block")
+expect "R12 message read" "$out" "Attacker text outside the signature."
+refuse_decoded "R12 text outside the block is not signed" "$out" "Signed"
+alive R12
+out=$(receive inline-encrypted "E2E R13 inline encrypted")
+expect "R13 decrypted" "$out" "This is an inline test message from Bob."
+expect "R13 signed by Bob" "$out" "Signed (Bob Test <bob@alp.test>"
+expect "R13 encrypted" "$out" "Encrypted"
+alive R13
+for k in efail-mime efail-inline; do
+    out=$(receive $k "E2E R15 $k")
+    refuse "R15 $k: nothing decrypted into attacker HTML" "$out" "This is an encrypted test message."
+    refuse "R15 $k: not shown as encrypted" "$out" "Encrypted"
+done
+sleep 2
+leaks=$(vm cat /tmp/leak.log || true)
+# Mail must have fetched the attacker URL at all, or "nothing leaked" proves nothing.
+expect "R15 the attacker's server saw the messages' requests" "$leaks" "GET /leak"
+refuse "R15 no plaintext reached the attacker's server" "$leaks" "encrypted%20test%20message"
+alive R15
+
+echo "==> Attachments"
+# Last: a failed attach panel can leave Mail unresponsive for every later step.
+# 2 MB of random bytes: large enough for the old gpg pipe deadlock.
+TEXT="Grüße aus Zürich – ✓ 日本語 🙂"
+# A neutral extension: Mail types /tmp/*.bin as macbinary and mishandles it.
+vm "head -c 2000000 /dev/urandom > ~/e2e/attach.dat"
+out=$(send "E2E S5 attachment" "marker-s5-secret" bob@alp.test "" on on "$TEXT" /Users/admin/e2e/attach.dat)
+expect "S5 encrypted" "$out" "content_type=multipart/encrypted"
+expect "S5 no plaintext on the wire" "$out" "plaintext_on_wire=false"
+expect "S5 non-ASCII text intact" "$out" "decrypted_has_text=true"
+expect "S5 2 MB attachment intact" "$out" "attachment_intact=true"
+expect "S5 signed by Alice" "$out" "signed_by_alice=true"
+alive S5
+
+echo
+if [[ $FAILED -eq 0 ]]; then echo "E2E PASSED"; else echo "E2E FAILED ($FAILED)"; exit 1; fi
+exit
+}

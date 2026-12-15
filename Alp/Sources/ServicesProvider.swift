@@ -51,10 +51,13 @@ final class ServicesProvider: NSObject {
             errorOut: error,
             label: "Decrypt",
         ) { data in
-            let (plain, signer, name) = try await HelperXPCClient.shared.decrypt(data)
+            let (plain, signer, name, signatureInvalid) = try await HelperXPCClient.shared.decrypt(data)
             // The selection is replaced by plaintext, so tell the user
             // separately whether (and by whom) it was signed.
-            let notice = if let signer {
+            let notice = if signatureInvalid {
+                "The signature is not valid: the message may have been altered, "
+                    + "or the signing key is expired, revoked or unknown."
+            } else if let signer {
                 "Signed by \(name ?? "unknown signer") (\(signer))."
             } else {
                 "No valid signature: the message was unsigned, or the signature could not be verified."
@@ -147,6 +150,13 @@ final class ServicesProvider: NSObject {
                 presentAlert(
                     title: "Decrypted",
                     message: "\(output.lastPathComponent)\(suffix)",
+                    reveal: output,
+                )
+            } catch where GPGError.isInvalidSignature(error) {
+                presentAlert(
+                    title: "Decrypted",
+                    message: "\(output.lastPathComponent)\n\nThe signature on this file is not valid. It may have been "
+                        + "altered, or the signing key is expired, revoked or unknown.",
                     reveal: output,
                 )
             } catch {

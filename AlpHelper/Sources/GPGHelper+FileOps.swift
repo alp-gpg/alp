@@ -22,7 +22,7 @@ extension GPGHelper {
     func _decryptFile(
         inputPath: String,
         outputPath: String,
-    ) async throws -> (String?, String?) {
+    ) async throws -> (String?, String?, badSignature: Bool) {
         try Self.validateFileOpPaths(inputPath: inputPath, outputPath: outputPath, requireInputExists: true)
         // Decrypt into a fresh sibling file and rename it over the target only
         // after DECRYPTION_OKAY: a cancelled/failed decrypt must neither leave
@@ -39,7 +39,7 @@ extension GPGHelper {
         let (_, stderr, exitCode) = try await runGPGRaw(args)
         let statusText = GPGHelper.gpgText(stderr)
         do {
-            guard exitCode == 0 else {
+            guard exitCode == 0 || Self.onlySignatureFailed(statusText) else {
                 throw GPGError.processError(exitCode: exitCode, stderr: statusText)
             }
             try Self.requireDecryptionOkay(statusText)
@@ -55,7 +55,11 @@ extension GPGHelper {
         // revoked/expired-key signature must not surface as an authenticated
         // signer on the decrypted file.
         let verdict = signatureVerdict(from: statusText)
-        return (verdict.isValid ? verdict.fingerprint : nil, verdict.isValid ? verdict.displayName : nil)
+        return (
+            verdict.isValid ? verdict.fingerprint : nil,
+            verdict.isValid ? verdict.displayName : nil,
+            !verdict.isValid && Self.carriesSignature(statusText),
+        )
     }
 
     /// Verify a signature on disk. When `signaturePath` is nil, gpg is
@@ -239,11 +243,12 @@ extension GPGHelper {
     ) {
         Task {
             do {
-                let (signer, signerName) = try await self._decryptFile(
+                let (signer, signerName, badSignature) = try await self._decryptFile(
                     inputPath: inputPath,
                     outputPath: outputPath,
                 )
-                reply(signer, signerName, nil)
+                // The file is written either way; the error only reports the signature.
+                reply(signer, signerName, badSignature ? GPGError.invalidSignature.asNSError : nil)
             } catch let e as GPGError {
                 reply(nil, nil, e.asNSError)
             } catch {

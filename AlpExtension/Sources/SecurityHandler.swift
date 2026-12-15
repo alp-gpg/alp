@@ -222,7 +222,7 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
         do {
             switch pgp {
             case let .mime(cipher), let .inline(cipher):
-                let (plain, signer, signerName) = try await GPGXPCClient.shared.decrypt(cipher)
+                let (plain, signer, signerName, signatureInvalid) = try await GPGXPCClient.shared.decrypt(cipher)
                 log.info("Decrypted successfully")
                 // gpg returns only the decrypted MIME entity (Content-* +
                 // body). Mail parses the bytes we return as the *complete*
@@ -233,9 +233,11 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
                     data: OutgoingMIMEParser.mergingEnvelope(of: data, withEntity: plain),
                     securityInformation: MEMessageSecurityInformation(
                         signers: makeSigner(signer, displayName: signerName), isEncrypted: true,
-                        signingError: nil, encryptionError: nil,
+                        signingError: signatureInvalid ? mailKitError(code: 1, description: "Invalid signature") : nil,
+                        encryptionError: nil,
                     ),
                     context: nil,
+                    banner: signatureInvalid ? invalidSignatureBanner : nil,
                 )
 
             case let .inlineSigned(body):
@@ -492,12 +494,17 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
             data: data,
             securityInformation: verifiedSecurityInformation(valid: valid, signer: signer, signerName: signerName),
             context: nil,
-            banner: valid ? nil : MEDecodedMessageBanner(
-                title: "The signature on this message is not valid. It may have been altered, "
-                    + "or the signing key is expired, revoked or unknown.",
-                primaryActionTitle: "",
-                dismissable: true,
-            ),
+            banner: valid ? nil : invalidSignatureBanner,
+        )
+    }
+
+    /// Without a signer Mail would show such a message like unsigned mail.
+    private nonisolated static var invalidSignatureBanner: MEDecodedMessageBanner {
+        MEDecodedMessageBanner(
+            title: "The signature on this message is not valid. It may have been altered, "
+                + "or the signing key is expired, revoked or unknown.",
+            primaryActionTitle: "",
+            dismissable: true,
         )
     }
 

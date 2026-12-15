@@ -41,6 +41,42 @@ extension GPGHelper {
         return keyIDs.isEmpty ? ["symmetric"] : keyIDs
     }
 
+    /// gpg exits non-zero when it decrypted a message but could not verify the
+    /// signature inside it: ERRSIG (unknown key, exit 2), BADSIG (altered) and
+    /// the like. The plaintext is complete then. Every record must be one a
+    /// clean decryption with a failed signature produces: anything else (the
+    /// output cap's NODATA, an ERROR, a failed decryption) fails the call.
+    static func onlySignatureFailed(_ statusText: String) -> Bool {
+        let expected: Set = [
+            "ENC_TO", "KEY_CONSIDERED", "DECRYPTION_KEY", "BEGIN_DECRYPTION", "DECRYPTION_INFO",
+            "DECRYPTION_COMPLIANCE_MODE", "VERIFICATION_COMPLIANCE_MODE", "PLAINTEXT", "PLAINTEXT_LENGTH",
+            "NEED_PASSPHRASE", "USERID_HINT", "PINENTRY_LAUNCHED", "GOOD_PASSPHRASE",
+            "NEWSIG", "NO_PUBKEY", "KEYEXPIRED", "KEYREVOKED", "SIG_ID", "VALIDSIG", "TRUST_UNDEFINED",
+            "TRUST_NEVER", "TRUST_MARGINAL", "TRUST_FULLY", "TRUST_ULTIMATE",
+            "DECRYPTION_OKAY", "GOODMDC", "END_DECRYPTION",
+        ]
+        let signatureFailed: Set = ["BADSIG", "ERRSIG", "EXPSIG", "EXPKEYSIG", "REVKEYSIG"]
+        var signatureFailures = 0, okay = false, ended = false
+        for (keyword, args) in statusRecords(statusText) {
+            if signatureFailed.contains(keyword) {
+                signatureFailures += 1
+            } else if keyword == "FAILURE", args.first == "gpg-exit" {
+                continue // the exit code, restated
+            } else if !expected.contains(keyword) {
+                return false
+            }
+            okay = okay || keyword == "DECRYPTION_OKAY"
+            ended = ended || keyword == "END_DECRYPTION"
+        }
+        return okay && ended && signatureFailures == 1
+    }
+
+    /// Whether the status output reports any signature at all, valid or not.
+    static func carriesSignature(_ statusText: String) -> Bool {
+        let signatureKeywords: Set = ["NEWSIG", "GOODSIG", "EXPSIG", "EXPKEYSIG", "REVKEYSIG", "BADSIG", "ERRSIG"]
+        return statusRecords(statusText).contains { signatureKeywords.contains($0.0) }
+    }
+
     /// Parses gpg's `--status-fd` output for a single signature.
     ///
     /// `isValid` is true ONLY for a `GOODSIG` — a cryptographically-good

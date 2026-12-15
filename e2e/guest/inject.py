@@ -98,6 +98,13 @@ def publish(home, revoke=False):
     return home
 
 
+def with_alice(home):
+    """Let a one-off signing key's homedir encrypt to Alice."""
+    key = subprocess.run([GPG, "--batch", "--export", ALICE_FPR], capture_output=True, check=True).stdout
+    gpg(home, "--import", data=key)
+    return home
+
+
 def signed_by(home, subject, sender, faked=None):
     part = crlf("Content-Type: text/plain; charset=utf-8\nContent-Transfer-Encoding: 7bit\n\n"
                 "This is a signed test message.\n")
@@ -192,6 +199,12 @@ def main():
         "revoked-key": lambda: signed_by(signer_home("revoked", "Revoked Test <rev@alp.test>"),
                                          subject, "Revoked Test <rev@alp.test>"),
         "enc-unsigned": lambda: encrypted(subject, BOB, "Bob Test <bob@alp.test>", sign=False),
+        # gpg exits 2 on these although the message decrypts (ERRSIG, no public key)
+        "enc-unknown-key": lambda: encrypted(subject, with_alice(signer_home("stranger", "Stranger <s@elsewhere.test>")),
+                                             "Stranger <s@elsewhere.test>", sign=True),
+        # R7 revoked this key in Alice's keyring
+        "enc-revoked-key": lambda: encrypted(subject, with_alice(signer_home("revoked", "Revoked Test <rev@alp.test>")),
+                                             "Revoked Test <rev@alp.test>", sign=True),
         "enc-passphrase": lambda: encrypted(subject, BOB, "Bob Test <bob@alp.test>", sign=True,
                                             to=open(os.path.join(E2E, "dana.fpr")).read().strip()),
         "enc-passphrase2": lambda: encrypted(subject, BOB, "Bob Test <bob@alp.test>", sign=True,

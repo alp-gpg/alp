@@ -17,11 +17,19 @@ struct GPGErrorTests {
             .timedOut,
             .ambiguousRecipient("a@b.com"),
             .cancelled(keyIDs: []),
+            .invalidSignature,
         ]
         for error in cases {
             #expect(error.errorDescription != nil)
             #expect(try !#require(error.errorDescription).isEmpty)
         }
+    }
+
+    @Test
+    func `invalidSignature is recognized after crossing XPC, and nothing else is`() {
+        #expect(GPGError.isInvalidSignature(GPGError.invalidSignature.asNSError))
+        #expect(!GPGError.isInvalidSignature(GPGError.decryptionFailed("x").asNSError))
+        #expect(!GPGError.isInvalidSignature(NSError(domain: "other", code: 13)))
     }
 
     @Test

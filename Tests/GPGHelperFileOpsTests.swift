@@ -95,7 +95,7 @@ struct GPGHelperFileRoundTripTests {
         #expect(FileManager.default.fileExists(atPath: cipherURL.path))
 
         let decryptedURL = scratch.appendingPathComponent("note.txt.decrypted")
-        let (signer, _) = try await helper._decryptFile(
+        let (signer, _, _) = try await helper._decryptFile(
             inputPath: cipherURL.path,
             outputPath: decryptedURL.path,
         )

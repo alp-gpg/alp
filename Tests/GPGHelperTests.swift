@@ -48,7 +48,7 @@ struct GPGHelperTests {
         let fp = try await firstSecretKeyFingerprint()
         let plaintext = Data("Hello, Alp!".utf8)
         let cipher = try await helper._encrypt(plaintext, [fp], fp)
-        let (decrypted, signer, _) = try await helper._decrypt(cipher)
+        let (decrypted, signer, _, _) = try await helper._decrypt(cipher)
         #expect(decrypted == plaintext)
         #expect(signer != nil)
     }

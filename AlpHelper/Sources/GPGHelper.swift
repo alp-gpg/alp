@@ -1278,11 +1278,11 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
     /// Run gpg and capture stdout (plaintext) while parsing status-fd on stderr (signer info).
     func runGPGWithStatus(
         _ args: [String], input: Data? = nil,
-    ) async throws -> (Data, String?, String?) {
+    ) async throws -> (Data, String?, String?, badSignature: Bool) {
         let (stdout, stderr, exitCode) = try await runGPGRaw(args, input: input)
         let stderrText = GPGHelper.gpgText(stderr)
 
-        guard exitCode == 0 else {
+        guard exitCode == 0 || Self.onlySignatureFailed(stderrText) else {
             if let keyIDs = Self.cancelledKeyIDs(stderrText) { throw GPGError.cancelled(keyIDs: keyIDs) }
             throw GPGError.processError(exitCode: exitCode, stderr: stderrText)
         }
@@ -1296,6 +1296,7 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
             stdout,
             verdict.isValid ? verdict.fingerprint : nil,
             verdict.isValid ? Self.shownSignerName(verdict.displayName, stderrText) : nil,
+            !verdict.isValid && Self.carriesSignature(stderrText),
         )
     }
 
@@ -1340,8 +1341,10 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         }
         Task {
             do {
-                let (plain, signer, signerName) = try await self._decrypt(data)
-                reply(plain, signer, signerName, nil)
+                let (plain, signer, signerName, badSignature) = try await self._decrypt(data)
+                // The plaintext comes with the error: an extension that predates
+                // `.invalidSignature` treats the reply as failed (fails closed).
+                reply(plain, signer, signerName, badSignature ? GPGError.invalidSignature.asNSError : nil)
             } catch let e as GPGError {
                 reply(nil, nil, nil, e.asNSError)
             } catch {

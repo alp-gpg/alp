@@ -288,6 +288,14 @@ for k in unknown-key expired-key revoked-key; do
     expect "R7 $k: warning banner" "$out" "signature on this message is not valid"
     alive "R7 $k"
 done
+for k in enc-unknown-key enc-revoked-key; do
+    out=$(receive $k "E2E R16 $k")
+    expect "R16 $k: decrypted" "$out" "This is an encrypted test message."
+    expect "R16 $k: shown as encrypted" "$out" "Encrypted"
+    refuse_decoded "R16 $k: not shown as signed" "$out" "Signed"
+    expect "R16 $k: warning banner" "$out" "signature on this message is not valid"
+    alive "R16 $k"
+done
 out=$(receive enc-unsigned "E2E R8 encrypted, unsigned")
 expect "R8 shown as encrypted" "$out" "Encrypted"
 refuse_decoded "R8 not shown as signed" "$out" "Signed"

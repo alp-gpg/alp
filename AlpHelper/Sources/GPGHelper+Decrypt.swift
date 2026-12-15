@@ -1,7 +1,7 @@
 import Foundation
 
 extension GPGHelper {
-    func _decrypt(_ data: Data) async throws -> (Data, String?, String?) {
+    func _decrypt(_ data: Data) async throws -> (Data, String?, String?, badSignature: Bool) {
         let queued = Date.now
         if decryptBusy {
             await withCheckedContinuation { decryptWaiters.append($0) }
@@ -25,7 +25,9 @@ extension GPGHelper {
         }
     }
 
-    private func decryptOnce(_ data: Data, prompting: Bool) async throws -> (Data, String?, String?) {
+    private func decryptOnce(_ data: Data,
+                             prompting: Bool) async throws -> (Data, String?, String?, badSignature: Bool)
+    {
         let args = (prompting ? [] : ["--pinentry-mode", "cancel"]) + [
             "--yes", "--decrypt", "--status-fd", "2",
             "--max-output", String(Self.maxDecryptOutput),

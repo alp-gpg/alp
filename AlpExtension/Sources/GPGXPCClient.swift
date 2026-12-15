@@ -58,13 +58,19 @@ final class GPGXPCClient: @unchecked Sendable {
         }
     }
 
-    func decrypt(_ data: Data) async throws -> (plaintext: Data, signer: String?, signerName: String?) {
+    /// `signatureInvalid`: the message decrypted, but carries a signature that
+    /// is not valid.
+    func decrypt(_ data: Data) async throws
+        -> (plaintext: Data, signer: String?, signerName: String?, signatureInvalid: Bool)
+    {
         try await call(timeout: Self.interactiveCallTimeout) { proxy, resume in
             proxy.decrypt(data: data) { plain, signer, signerName, error in
-                if let error {
+                if let plain, let error, GPGError.isInvalidSignature(error) {
+                    resume(.success((plain, nil, nil, true)))
+                } else if let error {
                     resume(.failure(error))
                 } else if let plain {
-                    resume(.success((plain, signer, signerName)))
+                    resume(.success((plain, signer, signerName, false)))
                 } else {
                     resume(.failure(GPGError.decryptionFailed("nil result")))
                 }

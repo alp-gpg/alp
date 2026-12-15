@@ -61,6 +61,7 @@ run on GitHub-hosted runners: they cannot host macOS VMs.
 | R13 | read | inline encrypted + signed decrypts and shows both                                                                        |
 | R14 | read | mail signed with Alice's own key is not marked "unverified"                                                              |
 | R15 | read | EFAIL direct exfiltration (attacker HTML around an encrypted part, MIME and inline): nothing decrypted, nothing leaked   |
+| R16 | read | encrypted mail signed by an unknown or revoked key decrypts, is not shown as signed, and gets a warning banner (gpg exits 2 on the unknown key, which made the whole message fail) |
 
 ## When a run fails
 

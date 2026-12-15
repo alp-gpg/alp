@@ -178,10 +178,128 @@ struct StatusSpoofingGPGTests {
         )
         let helper = GPGHelper()
         let cipher = try await helper._encrypt(Data("not signed".utf8), [victim, attacker], nil)
-        let (plain, signer, signerName) = try await helper._decrypt(cipher)
+        let (plain, signer, signerName, badSignature) = try await helper._decrypt(cipher)
         #expect(plain == Data("not signed".utf8))
         #expect(signer == nil)
         #expect(signerName == nil)
+        #expect(!badSignature)
+    }
+
+    @Test
+    func `encrypted mail signed by an unknown key decrypts and reports the signature as invalid`() async throws {
+        // gpg exits 2 here (ERRSIG, no public key) although decryption succeeded.
+        let recipient = try mintKey(uid: "Recipient", email: uniqueEmail("rcpt"))
+        let stranger = try mintKey(uid: "Stranger", email: uniqueEmail("stranger"))
+        let helper = GPGHelper()
+        let cipher = try await helper._encrypt(Data("from a stranger".utf8), [recipient], stranger)
+        try await helper._deleteSecretKey(stranger)
+        try await helper._deletePublicKey(stranger)
+        let (plain, signer, signerName, badSignature) = try await helper._decrypt(cipher)
+        #expect(plain == Data("from a stranger".utf8))
+        #expect(signer == nil)
+        #expect(signerName == nil)
+        #expect(badSignature)
+    }
+
+    @Test
+    func `the XPC reply carries the plaintext together with invalidSignature`() async throws {
+        let recipient = try mintKey(uid: "Recipient", email: uniqueEmail("rcpt"))
+        let stranger = try mintKey(uid: "Stranger", email: uniqueEmail("stranger"))
+        let helper = GPGHelper()
+        let cipher = try await helper._encrypt(Data("over XPC".utf8), [recipient], stranger)
+        try await helper._deleteSecretKey(stranger)
+        try await helper._deletePublicKey(stranger)
+        let (plain, signer, error): (Data?, String?, NSError?) = await withCheckedContinuation { cont in
+            helper.decrypt(data: cipher) { plain, signer, _, error in cont.resume(returning: (plain, signer, error)) }
+        }
+        #expect(plain == Data("over XPC".utf8))
+        #expect(signer == nil)
+        #expect(error.map(GPGError.isInvalidSignature) == true)
+    }
+
+    @Test
+    func `a capped output is a failure even when the inner signature failed too`() async throws {
+        // gpg still prints DECRYPTION_OKAY when --max-output cuts the plaintext short.
+        let recipient = try mintKey(uid: "Recipient", email: uniqueEmail("rcpt"))
+        let stranger = try mintKey(uid: "Stranger", email: uniqueEmail("stranger"))
+        let helper = GPGHelper()
+        let cipher = try await helper._encrypt(Data("longer than three bytes".utf8), [recipient], stranger)
+        try await helper._deleteSecretKey(stranger)
+        try await helper._deletePublicKey(stranger)
+        await #expect(throws: GPGError.self) {
+            _ = try await helper.runGPGWithStatus(
+                ["--yes", "--decrypt", "--status-fd", "2", "--max-output", "3", "--output", "-"], input: cipher,
+            )
+        }
+    }
+
+    @Test
+    func `a file signed by an unknown key decrypts and reports the signature as invalid`() async throws {
+        let recipient = try mintKey(uid: "Recipient", email: uniqueEmail("rcpt"))
+        let stranger = try mintKey(uid: "Stranger", email: uniqueEmail("stranger"))
+        let helper = GPGHelper()
+        let cipher = try await helper._encrypt(Data("file from a stranger".utf8), [recipient], stranger)
+        try await helper._deleteSecretKey(stranger)
+        try await helper._deletePublicKey(stranger)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let input = dir.appendingPathComponent("note.txt.gpg"), output = dir.appendingPathComponent("note.txt")
+        try cipher.write(to: input)
+        let (signer, _, badSignature) = try await helper._decryptFile(inputPath: input.path, outputPath: output.path)
+        #expect(try Data(contentsOf: output) == Data("file from a stranger".utf8))
+        #expect(signer == nil)
+        #expect(badSignature)
+    }
+}
+
+@Suite("Decryption with a failed inner signature")
+struct OnlySignatureFailedTests {
+    static let decrypted = """
+    [GNUPG:] BEGIN_DECRYPTION
+    [GNUPG:] PLAINTEXT 62 1797350173
+    [GNUPG:] NEWSIG o@x.test
+    """
+    static let done = """
+    [GNUPG:] DECRYPTION_OKAY
+    [GNUPG:] GOODMDC
+    [GNUPG:] END_DECRYPTION
+    [GNUPG:] FAILURE gpg-exit 33554433
+    """
+
+    @Test
+    func `an unknown or altered signature alone still counts as decrypted`() {
+        let unknown = "[GNUPG:] ERRSIG 6D9C68D3796D67DA 22 10 00 1797350173 9 13EC\n[GNUPG:] NO_PUBKEY 6D9C68D3796D67DA"
+        #expect(GPGHelper.onlySignatureFailed(Self.decrypted + "\n" + unknown + "\n" + Self.done))
+        let altered = "[GNUPG:] BADSIG 6D9C68D3796D67DA Other <o@x.test>"
+        #expect(GPGHelper.onlySignatureFailed(Self.decrypted + "\n" + altered + "\n" + Self.done))
+        let revoked = "[GNUPG:] REVKEYSIG 6D9C68D3796D67DA Other <o@x.test>\n[GNUPG:] KEYREVOKED"
+        #expect(GPGHelper.onlySignatureFailed(Self.decrypted + "\n" + revoked + "\n" + Self.done))
+    }
+
+    @Test
+    func `any other trouble fails the decryption`() {
+        let err = "[GNUPG:] ERRSIG 6D9C68D3796D67DA 22 10 00 1797350173 9 13EC"
+        // The output cap cut the plaintext short: gpg still says DECRYPTION_OKAY.
+        let capped = Self.decrypted + "\n[GNUPG:] NODATA 3\n" + err + "\n" + Self.done
+        #expect(!GPGHelper.onlySignatureFailed(capped))
+        #expect(!GPGHelper.onlySignatureFailed(Self.decrypted + "\n" + err + "\n[GNUPG:] DECRYPTION_FAILED\n"))
+        #expect(!GPGHelper.onlySignatureFailed(Self.decrypted + "\n" + err + "\n" + err + "\n" + Self.done))
+        #expect(!GPGHelper.onlySignatureFailed(Self.decrypted + "\n" + Self.done)) // no signature problem at all
+        #expect(!GPGHelper.onlySignatureFailed(Self.decrypted + "\n" + err + "\n[GNUPG:] DECRYPTION_OKAY\n"))
+        // A record a clean run does not produce fails it, whatever it is.
+        #expect(!GPGHelper.onlySignatureFailed(Self.decrypted + "\n" + err + "\n[GNUPG:] SOMETHING_NEW\n" + Self.done))
+        #expect(!GPGHelper
+            .onlySignatureFailed(Self.decrypted + "\n" + err + "\n[GNUPG:] FAILURE decrypt 1\n" + Self.done))
+        // A user ID cannot fake the records.
+        #expect(!GPGHelper.onlySignatureFailed("gpg: \"x [GNUPG:] ERRSIG\" [GNUPG:] DECRYPTION_OKAY END_DECRYPTION"))
+    }
+
+    @Test
+    func `only a reported signature counts as one`() {
+        #expect(GPGHelper.carriesSignature("[GNUPG:] NEWSIG\n[GNUPG:] REVKEYSIG 6D9C68D3796D67DA x"))
+        #expect(!GPGHelper.carriesSignature("[GNUPG:] DECRYPTION_OKAY\n[GNUPG:] END_DECRYPTION"))
+        #expect(!GPGHelper.carriesSignature("gpg: Mallory [GNUPG:] GOODSIG"))
     }
 }
 
@@ -227,7 +345,7 @@ struct ProcessIOTests {
         }
         let payload = randomData(1024 * 1024)
         let cipher = try await helper._encrypt(payload, [key.fingerprint], nil)
-        let (plain, _, _) = try await helper._decrypt(cipher)
+        let (plain, _, _, _) = try await helper._decrypt(cipher)
         #expect(plain == payload)
     }
 }
@@ -285,7 +403,7 @@ struct RecipientLookupTests {
         #expect(!keyIDs.contains { hidden.uppercased().hasSuffix($0.uppercased()) })
 
         // The hidden recipient can still read it.
-        let (plain, _, _) = try await helper._decrypt(cipher)
+        let (plain, _, _, _) = try await helper._decrypt(cipher)
         #expect(plain == Data("bcc".utf8))
     }
 

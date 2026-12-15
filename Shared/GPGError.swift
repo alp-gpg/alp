@@ -14,6 +14,9 @@ enum GPGError: Error {
     case ambiguousRecipient(String)
     /// The user cancelled the passphrase prompt for a message encrypted to these key IDs.
     case cancelled(keyIDs: [String])
+    /// A message decrypted, but the signature inside it is not valid (altered,
+    /// unknown, expired or revoked key). Sent over XPC alongside the plaintext.
+    case invalidSignature
 }
 
 extension GPGError: LocalizedError {
@@ -45,6 +48,8 @@ extension GPGError: LocalizedError {
             )
         case .cancelled:
             String(localized: "Passphrase entry was cancelled. Alp asks again after 30 seconds.")
+        case .invalidSignature:
+            String(localized: "The signature on this message is not valid.")
         }
     }
 
@@ -91,6 +96,12 @@ extension GPGError {
         return ns.domain == "app.alp.Alp.GPGError" && ns.code == GPGError.ambiguousRecipient("").nsErrorCode
     }
 
+    /// Whether `error` (as it arrives over XPC) is `.invalidSignature`.
+    static func isInvalidSignature(_ error: Error) -> Bool {
+        let ns = error as NSError
+        return ns.domain == "app.alp.Alp.GPGError" && ns.code == GPGError.invalidSignature.nsErrorCode
+    }
+
     var asNSError: NSError {
         NSError(
             domain: "app.alp.Alp.GPGError",
@@ -113,6 +124,7 @@ extension GPGError {
         case .importRejected: 9
         case .ambiguousRecipient: 10
         case .cancelled: 12
+        case .invalidSignature: 13
         }
     }
 }

@@ -17,6 +17,13 @@ process: [BUILDING.md → Each release](BUILDING.md#each-release).
   Mail to reload the session after an import.
 - **Fixed: "No key found" named only keys.openpgp.org** although Find Key also
   tries WKD, Proton and the HKPS pool.
+- **Fixed: encrypted mail signed with a key you don't have did not open.**
+  gpg reports such a message as failed although it decrypted it, so the first
+  encrypted message from a new correspondent showed nothing. It now opens.
+- **Encrypted mail with an invalid signature gets a warning.** A signature
+  that was altered or comes from an unknown, expired or revoked key now shows
+  the same banner as on signed-only mail, instead of just "Encrypted".
+- The update check now rejects an update feed without an expiry date.
 
 ## 0.9.5
 

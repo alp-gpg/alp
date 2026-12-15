@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-labelledby="macFgTitle macFgDesc">
+  <title id="macFgTitle">Alp macOS App Icon Foreground</title>
+  <desc id="macFgDesc">Unmasked 1024x1024 symmetrical purple monster head layer for macOS Icon Composer.</desc>
+
+  <defs>
+    <style>
+      .body-primary { fill: #7434EB; }
+      .body-dark    { fill: #5E24D1; }
+      .snout-fill   { fill: #A682F5; }
+      .mouth-stroke { fill: none; stroke: #44169C; stroke-width: 20; stroke-linecap: round; }
+      .eye-pupil    { fill: #17122B; }
+      .accent-gold  { fill: #FFA100; }
+    </style>
+
+    
+    <path id="half-ear" d="M 140 284 C 184 310, 232 346, 264 382 L 194 452 C 154 404, 136 338, 140 284 Z" />
+    <path id="half-horn" d="M 324 128 C 262 204, 258 288, 302 342 C 334 334, 370 312, 384 284 C 348 244, 330 192, 324 128 Z" />
+    <polygon id="half-fang" points="432,714 448,682 464,724" />
+  </defs>
+
+  
+  <g id="ears" class="body-dark" stroke="#5E24D1" stroke-width="10" stroke-linejoin="round">
+    <use href="#half-ear" />
+    <use href="#half-ear" transform="translate(1024, 0) scale(-1, 1)" />
+  </g>
+
+  
+  <circle cx="512" cy="604" r="340" class="body-primary" />
+
+  
+  <g id="horns" class="accent-gold" stroke="#FFA100" stroke-width="8" stroke-linejoin="round">
+    <use href="#half-horn" />
+    <use href="#half-horn" transform="translate(1024, 0) scale(-1, 1)" />
+  </g>
+
+  
+  <g id="face">
+    
+    <ellipse cx="512" cy="692" rx="208" ry="222" class="snout-fill" />
+
+    
+    <g id="eyes">
+      
+      <circle cx="406" cy="512" r="92" fill="#FFFFFF" />
+      <circle cx="420" cy="517" r="46" class="eye-pupil" />
+      <circle cx="436" cy="499" r="15" fill="#FFFFFF" />
+
+      
+      <circle cx="618" cy="512" r="92" fill="#FFFFFF" />
+      <circle cx="632" cy="517" r="46" class="eye-pupil" />
+      <circle cx="648" cy="499" r="15" fill="#FFFFFF" />
+    </g>
+
+    
+    <circle cx="490" cy="640" r="13" class="body-dark" />
+    <circle cx="534" cy="640" r="13" class="body-dark" />
+
+    
+    <g fill="#FFFFFF" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round">
+      <use href="#half-fang" />
+      <use href="#half-fang" transform="translate(1024, 0) scale(-1, 1)" />
+    </g>
+
+    
+    <path d="M 402 696 Q 512 772 622 696" class="mouth-stroke" />
+  </g>
+</svg>

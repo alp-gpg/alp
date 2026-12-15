@@ -66,9 +66,11 @@ def signed(subject, tamper=False):
     return envelope("Bob Test <bob@alp.test>", subject, ct, body)
 
 
-def encrypted(subject, home, sender, sign, to=ALICE_FPR):
+def encrypted(subject, home, sender, sign, to=ALICE_FPR, also_bob=False):
     inner = crlf("Content-Type: text/plain; charset=utf-8\n\nThis is an encrypted test message.\n")
     args = ["--armor", "--encrypt", "-r", to] + (["--sign"] if sign else [])
+    if also_bob:  # like real mail to several people, one in Bcc: Alice lacks that secret key
+        args += ["--hidden-recipient", open(os.path.join(E2E, "bob.fpr")).read().strip()]
     cipher = crlf(gpg(home, *args, data=inner.encode()).decode())
     b = "ENC" + uuid.uuid4().hex
     body = (f"--{b}\r\nContent-Type: application/pgp-encrypted\r\n\r\nVersion: 1\r\n\r\n"
@@ -99,8 +101,9 @@ def publish(home, revoke=False):
 
 
 def with_alice(home):
-    """Let a one-off signing key's homedir encrypt to Alice."""
-    key = subprocess.run([GPG, "--batch", "--export", ALICE_FPR], capture_output=True, check=True).stdout
+    """Let a one-off signing key's homedir encrypt to Alice (and Bob)."""
+    bob = open(os.path.join(E2E, "bob.fpr")).read().strip()
+    key = subprocess.run([GPG, "--batch", "--export", ALICE_FPR, bob], capture_output=True, check=True).stdout
     gpg(home, "--import", data=key)
     return home
 
@@ -201,7 +204,7 @@ def main():
         "enc-unsigned": lambda: encrypted(subject, BOB, "Bob Test <bob@alp.test>", sign=False),
         # gpg exits 2 on these although the message decrypts (ERRSIG, no public key)
         "enc-unknown-key": lambda: encrypted(subject, with_alice(signer_home("stranger", "Stranger <s@elsewhere.test>")),
-                                             "Stranger <s@elsewhere.test>", sign=True),
+                                             "Stranger <s@elsewhere.test>", sign=True, also_bob=True),
         # R7 revoked this key in Alice's keyring
         "enc-revoked-key": lambda: encrypted(subject, with_alice(signer_home("revoked", "Revoked Test <rev@alp.test>")),
                                              "Revoked Test <rev@alp.test>", sign=True),

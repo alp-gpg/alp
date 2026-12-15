@@ -48,10 +48,11 @@ extension GPGHelper {
     /// output cap's NODATA, an ERROR, a failed decryption) fails the call.
     static func onlySignatureFailed(_ statusText: String) -> Bool {
         let expected: Set = [
-            "ENC_TO", "KEY_CONSIDERED", "DECRYPTION_KEY", "BEGIN_DECRYPTION", "DECRYPTION_INFO",
+            "ENC_TO", "NO_SECKEY", "KEY_CONSIDERED", "DECRYPTION_KEY", "BEGIN_DECRYPTION", "DECRYPTION_INFO",
             "DECRYPTION_COMPLIANCE_MODE", "VERIFICATION_COMPLIANCE_MODE", "PLAINTEXT", "PLAINTEXT_LENGTH",
             "NEED_PASSPHRASE", "USERID_HINT", "PINENTRY_LAUNCHED", "GOOD_PASSPHRASE",
             "NEWSIG", "NO_PUBKEY", "KEYEXPIRED", "KEYREVOKED", "SIG_ID", "VALIDSIG", "TRUST_UNDEFINED",
+            "NOTATION_NAME", "NOTATION_FLAGS", "NOTATION_DATA", "POLICY_URL", "PROGRESS",
             "TRUST_NEVER", "TRUST_MARGINAL", "TRUST_FULLY", "TRUST_ULTIMATE",
             "DECRYPTION_OKAY", "GOODMDC", "END_DECRYPTION",
         ]

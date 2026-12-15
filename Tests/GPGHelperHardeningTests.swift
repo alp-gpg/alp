@@ -191,7 +191,7 @@ struct StatusSpoofingGPGTests {
         let recipient = try mintKey(uid: "Recipient", email: uniqueEmail("rcpt"))
         let stranger = try mintKey(uid: "Stranger", email: uniqueEmail("stranger"))
         let helper = GPGHelper()
-        let cipher = try await helper._encrypt(Data("from a stranger".utf8), [recipient], stranger)
+        let cipher = try await helper._encrypt(Data("from a stranger".utf8), [recipient, stranger], stranger)
         try await helper._deleteSecretKey(stranger)
         try await helper._deletePublicKey(stranger)
         let (plain, signer, signerName, badSignature) = try await helper._decrypt(cipher)
@@ -206,7 +206,7 @@ struct StatusSpoofingGPGTests {
         let recipient = try mintKey(uid: "Recipient", email: uniqueEmail("rcpt"))
         let stranger = try mintKey(uid: "Stranger", email: uniqueEmail("stranger"))
         let helper = GPGHelper()
-        let cipher = try await helper._encrypt(Data("over XPC".utf8), [recipient], stranger)
+        let cipher = try await helper._encrypt(Data("over XPC".utf8), [recipient, stranger], stranger)
         try await helper._deleteSecretKey(stranger)
         try await helper._deletePublicKey(stranger)
         let (plain, signer, error): (Data?, String?, NSError?) = await withCheckedContinuation { cont in
@@ -223,7 +223,7 @@ struct StatusSpoofingGPGTests {
         let recipient = try mintKey(uid: "Recipient", email: uniqueEmail("rcpt"))
         let stranger = try mintKey(uid: "Stranger", email: uniqueEmail("stranger"))
         let helper = GPGHelper()
-        let cipher = try await helper._encrypt(Data("longer than three bytes".utf8), [recipient], stranger)
+        let cipher = try await helper._encrypt(Data("longer than three bytes".utf8), [recipient, stranger], stranger)
         try await helper._deleteSecretKey(stranger)
         try await helper._deletePublicKey(stranger)
         await #expect(throws: GPGError.self) {

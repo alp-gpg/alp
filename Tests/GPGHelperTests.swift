@@ -77,4 +77,21 @@ struct GPGHelperTests {
         #expect(valid)
         #expect(signer != nil)
     }
+
+    @Test
+    func `More concurrent verifies than slots all finish, and the slots come back`() async throws {
+        let fp = try await firstSecretKeyFingerprint()
+        let data = Data("Signed message".utf8)
+        let (signature, _) = try await helper._sign(data, signer: fp)
+        let helper = helper
+        let count = GPGHelper.maxConcurrentVerifies * 3
+        let valid = try await withThrowingTaskGroup(of: Bool.self) { group in
+            for _ in 0 ..< count {
+                group.addTask { try await helper._verify(data, signature: signature).0 }
+            }
+            return try await group.reduce(into: []) { $0.append($1) }
+        }
+        #expect(valid == Array(repeating: true, count: count))
+        #expect(await helper.verifyRunning == 0)
+    }
 }

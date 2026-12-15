@@ -226,7 +226,10 @@ private struct Entity {
                 let rest = line.dropFirst(delim.count)
                 let closing = rest.starts(with: [0x2D, 0x2D])
                 let tail = closing ? rest.dropFirst(2) : rest
-                if tail.allSatisfy({ $0 == 0x20 || $0 == 0x09 || $0 == 0x0D }) {
+                // Exact match, as Mail does. RFC 2046 allows trailing
+                // whitespace, but Mail then shows the raw body (preamble
+                // and epilogue included) under Alp's "Signed" verdict.
+                if tail.allSatisfy({ $0 == 0x0D }) {
                     if let start = partStart {
                         // The EOL before a delimiter belongs to the delimiter.
                         var partEnd = pos

@@ -261,6 +261,23 @@ struct PGPMessageParserTests {
     }
 
     @Test
+    func `A delimiter with trailing whitespace is content, as for Mail`() {
+        // Mail does not split there and shows the raw body, epilogue included:
+        // "Signed" would then cover the attacker's text (E2E corpus padded-*).
+        for pad in [" ", "  ", "\t"] {
+            let mime = "MIME-Version: 1.0\r\nContent-Type: multipart/signed; boundary=\"b\"; " +
+                "protocol=\"application/pgp-signature\"\r\n\r\n--b\(pad)\r\nContent-Type: text/plain\r\n\r\n" +
+                "Hello\r\n--b\(pad)\r\nContent-Type: application/pgp-signature\r\n\r\n" +
+                "-----BEGIN PGP SIGNATURE-----\r\nfakesig==\r\n-----END PGP SIGNATURE-----\r\n--b--\(pad)\r\n" +
+                "Attacker text\r\n"
+            #expect(parser.parse(Data(mime.utf8)) == nil, "pad \(pad.debugDescription)")
+            let exact = mime.replacingOccurrences(of: "--b\(pad)\r\n", with: "--b\r\n")
+                .replacingOccurrences(of: "--b--\(pad)\r\n", with: "--b--\r\n")
+            if case .mimeSignature = parser.parse(Data(exact.utf8)) {} else { Issue.record("exact delimiters") }
+        }
+    }
+
+    @Test
     func `PGP-MIME signed body is extracted byte-for-byte including headers and CRLFs`() {
         // RFC 3156 signs the *entire* first part — its headers, body, and
         // exact CRLFs — up to (not including) the CRLF before the boundary.

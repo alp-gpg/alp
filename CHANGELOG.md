@@ -5,6 +5,13 @@ process: [BUILDING.md → Each release](BUILDING.md#each-release).
 
 ## Unreleased
 
+- **Fixed: attacker text could appear under "Signed".** RFC 2046 allows
+  spaces after a MIME boundary line, and Alp accepted them; Mail does not
+  split the message there and shows its raw body instead, text before and
+  after the parts included. Anyone holding a message Bob signed could add
+  their own text and have it shown as signed by Bob. Alp now reads boundary
+  lines exactly as Mail does. Found by a new corpus of tricky messages run
+  through Mail.
 - **Fixed: Cancel on the passphrase prompt did not stop it.** Mail retries a
   failed decode several times and decodes new mail as it arrives, and every
   attempt asked for the passphrase again: about nine prompts for one message,

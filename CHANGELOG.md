@@ -46,6 +46,7 @@ process: [BUILDING.md → Each release](BUILDING.md#each-release).
 - **Fixed: revoking a key without a description silently failed.** The gpg
   transcript answered the final confirmation with a stray blank line; gpg
   aborted and the key stayed unrevoked while the UI showed an opaque error.
+- **Changed: new logo and app icon.**
 
 ## 0.9.4
 

@@ -1,79 +1,114 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <!-- Background (optional - remove for transparent) -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="logoTitle logoDesc">
+  <title id="logoTitle">Alp Mascot Logo</title>
+  <desc id="logoDesc">Symmetrical minimalist purple monster mascot holding a sealed envelope.</desc>
 
-  <!-- Monster Body -->
-  <ellipse fill="#7C3AED" cx="256" cy="235" rx="140" ry="150" />
+  <defs>
+    <style>
+      .body-primary { fill: #7434EB; }
+      .body-dark    { fill: #5E24D1; }
+      .snout-fill   { fill: #A682F5; }
+      .mouth-stroke { fill: none; stroke: #44169C; stroke-width: 8.5; stroke-linecap: round; }
+      .eye-pupil    { fill: #17122B; }
+      .accent-gold  { fill: #FFA100; }
+      .env-bg       { fill: #EDE9FE; }
+      .env-flap     { fill: #E2DAFF; }
+      .env-crease   { fill: none; stroke: #B8A6FA; stroke-width: 6.5; stroke-linecap: round; stroke-linejoin: round; }
+      .env-border   { fill: none; stroke: #B8A6FA; stroke-width: 5.5; }
+    </style>
 
-  <!-- Belly -->
-  <ellipse fill="#A78BFA" cx="256" cy="265" rx="85" ry="90" />
+    
+    <clipPath id="envClip">
+      <rect x="132" y="324" width="248" height="152" rx="18" />
+    </clipPath>
 
-  <!-- Left Horn -->
-  <polygon fill="#F59E0B" points="152,110 178,35 198,120" />
-  <!-- Right Horn -->
-  <polygon fill="#F59E0B" points="360,110 334,35 314,120" />
+    
+    <path id="half-ear" d="M 100 94 C 118 106, 138 122, 152 136 L 122 164 C 106 144, 98 118, 100 94 Z" />
+    <path id="half-horn" d="M 176 30 C 150 62, 148 96, 166 118 C 180 114, 194 106, 200 94 C 184 78, 178 56, 176 30 Z" />
+    <path id="half-arm" d="M 134 256 C 96 296, 108 358, 150 374" />
+    <polygon id="half-fang" points="222,282 229,268 236,286" />
+  </defs>
 
-  <!-- Left Ear -->
-  <polygon fill="#6D28D9" points="120,165 100,100 155,150" />
-  <!-- Right Ear -->
-  <polygon fill="#6D28D9" points="392,165 412,100 357,150" />
-
-  <!-- Left Eye -->
-  <ellipse fill="#FFFFFF" cx="210" cy="195" rx="36" ry="40" />
-  <ellipse fill="#1E1B4B" cx="218" cy="200" rx="16" ry="20" />
-  <circle fill="#FFFFFF" cx="225" cy="191" r="6" />
-
-  <!-- Right Eye -->
-  <ellipse fill="#FFFFFF" cx="302" cy="195" rx="36" ry="40" />
-  <ellipse fill="#1E1B4B" cx="310" cy="200" rx="16" ry="20" />
-  <circle fill="#FFFFFF" cx="317" cy="191" r="6" />
-
-  <!-- Nose dots -->
-  <circle fill="#5B21B6" cx="248" cy="248" r="5" />
-  <circle fill="#5B21B6" cx="264" cy="248" r="5" />
-
-  <!-- Mouth - mischievous grin -->
-  <path fill="#4C1D95" d="M208,270 Q232,300 256,300 Q280,300 304,270 Q280,285 256,285 Q232,285 208,270 Z" />
-  <!-- Teeth -->
-  <polygon fill="#FFFFFF" points="222,270 230,283 238,270" />
-  <polygon fill="#FFFFFF" points="274,270 282,283 290,270" />
-
-  <!-- Left Arm reaching down to envelope -->
-  <path fill="#7C3AED" d="M118,260 Q85,310 95,370 L130,380 Q110,330 140,290 Z" />
-  <!-- Left claw fingers gripping envelope -->
-  <path fill="#6D28D9" d="M92,365 L78,388 L98,378 Z" />
-  <path fill="#6D28D9" d="M105,372 L95,396 L118,384 Z" />
-  <path fill="#6D28D9" d="M120,377 L115,402 L135,388 Z" />
-
-  <!-- Right Arm reaching down to envelope -->
-  <path fill="#7C3AED" d="M394,260 Q427,310 417,370 L382,380 Q402,330 372,290 Z" />
-  <!-- Right claw fingers gripping envelope -->
-  <path fill="#6D28D9" d="M420,365 L434,388 L414,378 Z" />
-  <path fill="#6D28D9" d="M407,372 L417,396 L394,384 Z" />
-  <path fill="#6D28D9" d="M392,377 L397,402 L377,388 Z" />
-
-  <!-- Feet -->
-  <ellipse fill="#6D28D9" cx="205" cy="385" rx="32" ry="14" />
-  <ellipse fill="#6D28D9" cx="307" cy="385" rx="32" ry="14" />
-  <!-- Toe claws -->
-  <circle fill="#4C1D95" cx="182" cy="388" r="5" />
-  <circle fill="#4C1D95" cx="198" cy="392" r="5" />
-  <circle fill="#4C1D95" cx="214" cy="392" r="5" />
-  <circle fill="#4C1D95" cx="298" cy="392" r="5" />
-  <circle fill="#4C1D95" cx="314" cy="392" r="5" />
-  <circle fill="#4C1D95" cx="330" cy="388" r="5" />
-
-  <!-- Envelope - held below the body -->
-  <g transform="translate(0, 10)">
-    <rect fill="#F8FAFC" x="120" y="400" width="272" height="85" rx="6" stroke="#CBD5E1" stroke-width="1.5" />
-    <!-- Envelope flap -->
-    <polygon fill="#E2E8F0" points="120,400 256,455 392,400" stroke="#CBD5E1" stroke-width="1.5" />
-    <!-- Envelope fold lines -->
-    <line x1="120" y1="485" x2="215" y2="430" stroke="#CBD5E1" stroke-width="1" />
-    <line x1="392" y1="485" x2="297" y2="430" stroke="#CBD5E1" stroke-width="1" />
+  
+  <g id="tail">
+    <path d="M 384 342 C 422 342, 434 316, 424 282 C 416 256, 424 242, 438 236" fill="none" stroke="#7434EB" stroke-width="14" stroke-linecap="round" />
+    <path d="M 426 226 L 456 220 L 444 248 Z" class="accent-gold" stroke="#FFA100" stroke-width="4" stroke-linejoin="round" />
   </g>
 
-  <!-- Tail - curling from behind -->
-  <path fill="none" stroke="#7C3AED" stroke-width="18" stroke-linecap="round" d="M385,320 Q430,350 420,290 Q415,255 440,240" />
-  <!-- Tail tip -->
-  <polygon fill="#F59E0B" points="435,225 450,245 425,248" />
+  
+  <g id="ears" class="body-dark" stroke="#5E24D1" stroke-width="5" stroke-linejoin="round">
+    <use href="#half-ear" />
+    <use href="#half-ear" transform="translate(512, 0) scale(-1, 1)" />
+  </g>
+
+  
+  <circle cx="256" cy="236" r="144" class="body-primary" />
+
+  
+  <g id="horns" class="accent-gold" stroke="#FFA100" stroke-width="4" stroke-linejoin="round">
+    <use href="#half-horn" />
+    <use href="#half-horn" transform="translate(512, 0) scale(-1, 1)" />
+  </g>
+
+  
+  <g id="face">
+    
+    <ellipse cx="256" cy="272" rx="88" ry="96" class="snout-fill" />
+
+    
+    <g id="eyes">
+      
+      <circle cx="212" cy="196" r="38" fill="#FFFFFF" />
+      <circle cx="218" cy="198" r="19" class="eye-pupil" />
+      <circle cx="225" cy="190" r="6" fill="#FFFFFF" />
+
+      
+      <circle cx="300" cy="196" r="38" fill="#FFFFFF" />
+      <circle cx="306" cy="198" r="19" class="eye-pupil" />
+      <circle cx="313" cy="190" r="6" fill="#FFFFFF" />
+    </g>
+
+    
+    <circle cx="247" cy="252" r="5" class="body-dark" />
+    <circle cx="265" cy="252" r="5" class="body-dark" />
+
+    
+    <g fill="#FFFFFF" stroke="#FFFFFF" stroke-width="2" stroke-linejoin="round">
+      <use href="#half-fang" />
+      <use href="#half-fang" transform="translate(512, 0) scale(-1, 1)" />
+    </g>
+
+    
+    <path d="M 210 274 Q 256 306 302 274" class="mouth-stroke" />
+  </g>
+
+  
+  <g id="envelope">
+    
+    <rect x="132" y="324" width="248" height="152" rx="18" class="env-bg" />
+
+    
+    <g clip-path="url(#envClip)">
+      
+      <polygon points="132,324 256,426 380,324" class="env-flap" />
+
+      
+      <line x1="134" y1="472" x2="222" y2="400" class="env-crease" />
+      <line x1="378" y1="472" x2="290" y2="400" class="env-crease" />
+
+      
+      <polyline points="132,328 256,426 380,328" class="env-crease" />
+
+      
+      <polygon points="225,396 287,396 256,426" class="accent-gold" />
+    </g>
+
+    
+    <rect x="132" y="324" width="248" height="152" rx="18" class="env-border" />
+  </g>
+
+  
+  <g id="arms" fill="none" stroke="#7434EB" stroke-width="30" stroke-linecap="round">
+    <use href="#half-arm" />
+    <use href="#half-arm" transform="translate(512, 0) scale(-1, 1)" />
+  </g>
 </svg>

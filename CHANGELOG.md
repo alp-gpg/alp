@@ -3,7 +3,7 @@
 Releases before 0.9.4: <https://github.com/alp-gpg/alp/releases>. Release
 process: [BUILDING.md → Each release](BUILDING.md#each-release).
 
-## Unreleased
+## 0.9.5
 
 - **Security: a tampered or forged signature was shown as valid.** For a
   signed (not encrypted) message whose signature failed to verify, Mail still

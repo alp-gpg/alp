@@ -153,6 +153,8 @@ struct SecurityHandlerDecodeTests {
             == "eve@evil.test")
         #expect(SecurityHandler.senderAddress(of: message("From: A <bob@x.test> <eve@evil.test>")) == nil)
         #expect(SecurityHandler.senderAddress(of: message(#"From: "unbalanced <bob@x.test>"#)) == nil)
+        #expect(SecurityHandler.senderAddress(of: message("From: eve@evil.test,\u{0301} bob@x.test")) == nil)
+        #expect(SecurityHandler.senderAddress(of: message(#"From: eve@evil.test\, bob@x.test"#)) == nil)
         // Only LF ends a line: a U+2028 must not hide a second mailbox.
         #expect(SecurityHandler
             .senderAddress(of: message("From: Eve <eve@evil.test>\u{2028}, Bob <bob@x.test>")) == nil)

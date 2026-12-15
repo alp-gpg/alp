@@ -254,6 +254,24 @@ struct StatusSpoofingGPGTests {
     }
 
     @Test
+    func `a certified user ID with escaped characters keeps its unmarked label`() async throws {
+        // gpg escapes these differently in status lines and in --with-colons.
+        let email = uniqueEmail("escape")
+        let fpr = try mintKey(uid: "Jürgen (work: 100%)", email: email)
+        let helper = GPGHelper()
+        let data = Data("hello\r\n".utf8)
+        let (signature, _) = try await helper._sign(data, signer: fpr)
+        let (valid, signer, label) = try await helper._verify(data, signature: signature)
+        #expect(valid)
+        #expect(signer == fpr)
+        #expect(label == "Jürgen (work: 100%) <\(email)>")
+        // Status lines escape a newline in the user ID; decoded, it must not reach the label.
+        #expect(await helper.testSignatureVerdict("[GNUPG:] GOODSIG 0 Bob%0AValid <b@x>\n").displayName
+            == "Bob\nValid <b@x>")
+        #expect(GPGHelper.displaySafe("Bob\nValid <b@x>") == "BobValid <b@x>")
+    }
+
+    @Test
     func `signerKey lists the key by fingerprint and refuses anything else`() async throws {
         let email = uniqueEmail("signer")
         let fpr = try mintKey(uid: "Signer", email: email)

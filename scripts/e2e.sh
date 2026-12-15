@@ -284,6 +284,9 @@ alive R14
 out=$(receive mismatch "E2E R6 From Bob, signed by Eve")
 refuse_decoded "R6 Eve's signature is not shown as Bob's" "$out" "Signed (Bob"
 expect "R6 a banner says Eve's key lacks the sender address" "$out" "does not include the sender address bob@alp.test"
+out=$(receive enc-mismatch "E2E R6 encrypted, From Bob, signed by Eve")
+expect "R6 encrypted: decrypted" "$out" "This is an encrypted test message."
+expect "R6 encrypted: the banner too" "$out" "does not include the sender address bob@alp.test"
 alive R6
 for k in unknown-key expired-key revoked-key; do
     out=$(receive $k "E2E R7 $k")

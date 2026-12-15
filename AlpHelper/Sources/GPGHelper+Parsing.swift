@@ -118,7 +118,9 @@ extension GPGHelper {
                 // <KEYWORD> <long_keyid> <username...>
                 verdictCount += 1
                 signerKeyID = args.first
-                let name = args.dropFirst().joined(separator: " ")
+                // Status lines percent-escape "%" and control characters.
+                let escaped = args.dropFirst().joined(separator: " ")
+                let name = escaped.removingPercentEncoding ?? escaped
                 if !name.isEmpty {
                     displayName = name
                 }

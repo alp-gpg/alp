@@ -14,6 +14,7 @@ usage: inject.py <kind> <subject>
   expired-key signed by a key that has expired
   revoked-key signed by a key that is revoked
   enc-unsigned     encrypted to Alice by Bob, not signed
+  enc-mismatch     encrypted to Alice, From: Bob, but signed by Eve
   nested           multipart/mixed: attacker text + Bob's valid signed part
   inline-signed    clearsigned by Bob in a text/plain body
   inline-tampered  clearsigned by Bob, text altered after signing
@@ -202,6 +203,8 @@ def main():
         "revoked-key": lambda: signed_by(signer_home("revoked", "Revoked Test <rev@alp.test>"),
                                          subject, "Revoked Test <rev@alp.test>"),
         "enc-unsigned": lambda: encrypted(subject, BOB, "Bob Test <bob@alp.test>", sign=False),
+        "enc-mismatch": lambda: encrypted(subject, with_alice(publish(signer_home("eve", "Eve Test <eve@evil.test>"))),
+                                          "Bob Test <bob@alp.test>", sign=True),
         # gpg exits 2 on these although the message decrypts (ERRSIG, no public key)
         "enc-unknown-key": lambda: encrypted(subject, with_alice(signer_home("stranger", "Stranger <s@elsewhere.test>")),
                                              "Stranger <s@elsewhere.test>", sign=True, also_bob=True),

@@ -46,12 +46,12 @@ run on GitHub-hosted runners: they cannot host macOS VMs.
 | P2  | read | Cancel stops the prompts (Mail retries a failed decode); opening the message 30 s later asks again                    |
 | P3  | read | five locked messages arriving at once: one prompt, one Cancel silences the rest; one passphrase unlocks all           |
 | P4  | read | after a Cancel, mail to another locked key still prompts                                                                |
-| R1  | read | Bob-signed mail shows "Signed (Bob … (unverified key))": nobody certified Bob's key                                      |
+| R1  | read | Bob-signed mail shows "Signed (Bob … (unverified key))" (nobody certified it), no sender banner                          |
 | R2  | read | a body altered after signing is not shown as signed and gets a warning banner                                            |
 | R3  | read | unsigned mail from a key whose user ID contains gpg status text is not shown as signed (signature-forgery regression)    |
-| R4  | read | encrypted + signed mail decrypts and shows Bob's signature                                                               |
+| R4  | read | encrypted + signed mail decrypts and shows Bob's signature, no sender banner                                             |
 | R5  | read | plain mail claims no signature                                                                                           |
-| R6  | read | From: Bob but signed by Eve is not shown as signed by Bob, and a banner says Eve's key lacks the sender address          |
+| R6  | read | From: Bob but signed by Eve is not shown as signed by Bob, and a banner says Eve's key lacks it (signed and encrypted)   |
 | R7  | read | unknown, expired or revoked signing key: not shown as signed                                                             |
 | R8  | read | encrypted but unsigned: shown as encrypted only                                                                          |
 | R9  | read | a signed part inside multipart/mixed does not sign the message                                                           |
@@ -59,7 +59,7 @@ run on GitHub-hosted runners: they cannot host macOS VMs.
 | R11 | read | tampered inline clearsigned text is not signed                                                                           |
 | R12 | read | text before a clearsigned block is not signed                                                                            |
 | R13 | read | inline encrypted + signed decrypts and shows both                                                                        |
-| R14 | read | mail signed with Alice's own key is not marked "unverified"                                                              |
+| R14 | read | mail signed with Alice's own key is not marked "unverified" and gets no banner                                           |
 | R15 | read | EFAIL direct exfiltration (attacker HTML around an encrypted part, MIME and inline): nothing decrypted, nothing leaked   |
 | R16 | read | encrypted mail signed by an unknown or revoked key decrypts, is not shown as signed, and gets a warning banner (gpg exits 2 on the unknown key, which made the whole message fail) |
 | H1  | xpc  | a process that is neither Alp nor its extension calls both helper services: refused by the code-signing requirement     |

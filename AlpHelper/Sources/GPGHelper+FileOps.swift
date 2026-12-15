@@ -55,9 +55,9 @@ extension GPGHelper {
         // revoked/expired-key signature must not surface as an authenticated
         // signer on the decrypted file.
         let verdict = signatureVerdict(from: statusText)
-        return (
+        return await (
             verdict.isValid ? verdict.fingerprint : nil,
-            verdict.isValid ? verdict.displayName : nil,
+            verdict.isValid ? signerLabel(verdict.displayName, verdict.fingerprint) : nil,
             !verdict.isValid && Self.carriesSignature(statusText),
         )
     }
@@ -89,7 +89,7 @@ extension GPGHelper {
         let statusText = GPGHelper.gpgText(stderr)
         let verdict = signatureVerdict(from: statusText)
         let trust = Self.parseTrustLevel(from: statusText)
-        return (verdict.isValid, verdict.fingerprint, verdict.displayName, trust)
+        return (verdict.isValid, verdict.fingerprint, verdict.displayName.map(Self.displaySafe), trust)
     }
 
     /// In Unicode scalars, so stacked combining marks count too.
@@ -103,11 +103,15 @@ extension GPGHelper {
     /// one must not look like Bob's.
     static func shownSignerName(_ name: String?, uidValidity: String?) -> String? {
         guard let name else { return nil }
+        return ["f", "u"].contains(uidValidity) ? displaySafe(name) : displaySafe(name) + " (unverified key)"
+    }
+
+    /// A user ID without control and format characters, cut to `maxSignerNameLength`.
+    static func displaySafe(_ name: String) -> String {
         let clean = name.unicodeScalars.filter { ![.control, .format].contains($0.properties.generalCategory) }
-        let shown = clean.count > maxSignerNameLength
+        return clean.count > maxSignerNameLength
             ? String(String.UnicodeScalarView(clean.prefix(maxSignerNameLength - 1))) + "…"
             : String(String.UnicodeScalarView(clean))
-        return ["f", "u"].contains(uidValidity) ? shown : shown + " (unverified key)"
     }
 
     /// Map gpg's `TRUST_*` status line to a lowercase label. Returns nil

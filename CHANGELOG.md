@@ -31,6 +31,8 @@ process: [BUILDING.md → Each release](BUILDING.md#each-release).
   whole: a certified key with a name its owner added later no longer shows
   that name as verified. Signer names lose invisible and direction-changing
   characters and are cut at 64 characters.
+- Signer names with a "%" or line break in the user ID show as written
+  (they showed gpg's escaping, such as "100%25").
 - The update check now rejects an update feed without an expiry date.
 
 ## 0.9.5

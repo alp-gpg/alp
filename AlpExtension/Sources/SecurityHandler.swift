@@ -570,10 +570,10 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
     /// mailboxes or a group.
     private nonisolated static func hasSeparator(_ value: Substring) -> Bool {
         var quoted = false, escaped = false, comment = 0, angle = 0
-        for char in value {
+        for char in value.unicodeScalars { // a "," with a combining mark is still a ","
             if escaped { escaped = false; continue }
             switch char {
-            case "\\": escaped = true
+            case "\\" where quoted || comment > 0: escaped = true // quoted-pair exists only there
             case "\"" where comment == 0: quoted.toggle()
             case "(" where !quoted: comment += 1
             case ")" where !quoted && comment > 0: comment -= 1

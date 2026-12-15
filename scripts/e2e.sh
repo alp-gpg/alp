@@ -315,7 +315,7 @@ echo "==> Key lookup (WKD)"
 # in the compose window's Alp panel looks keys up there. It must import only
 # a key that carries the address it was looked up for.
 out=$(vm 'eval "$(/opt/homebrew/bin/brew shellenv)"; sh ~/e2e/wkd-setup.sh
-    key() { H=~/e2e/$1-gnupg; [ -d $H ] || { mkdir -m 700 $H
+    key() { H=~/e2e/wkd/$1-gnupg; [ -d $H ] || { mkdir -m 700 $H
         gpg --homedir $H --batch -q --pinentry-mode loopback --passphrase "" --quick-gen-key "$2" default default never; }
         gpg --homedir $H --export > ~/e2e/wkd/$1.key; }
     key frank "Frank Test <frank@alp.test>"; key mallory "Mallory <mallory@evil.test>"

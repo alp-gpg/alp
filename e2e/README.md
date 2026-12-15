@@ -31,11 +31,14 @@ run on GitHub-hosted runners: they cannot host macOS VMs.
 | S3  | send | Bcc recipient → three recipients, the Bcc key ID hidden                                                                  |
 | S4  | send | encrypt is unavailable when a recipient has no key                                                                       |
 | S5  | send | 2 MB attachment + non-ASCII text arrive intact, encrypted and signed                                                     |
-| S6  | send | a reply to encrypted mail is refused while Encrypt is off (Mail keeps the toggle's last state), then sent encrypted |
+| S6  | send | a reply to encrypted mail is refused while Encrypt is off (Mail keeps the toggle's last state), then sent encrypted      |
 | S7  | send | a draft composed with encrypt on is never stored in plaintext                                                            |
-| S8  | send | a signed draft is stored unsigned and Mail stays responsive (its message store deadlocked on signed drafts) |
+| S8  | send | a signed draft is stored unsigned and Mail stays responsive (its message store deadlocked on signed drafts)              |
+| S9  | send | a forward of encrypted mail is refused while Encrypt is off, then sent encrypted                                         |
+| S10 | send | Send Anyway on that refusal sends the reply signed, in plaintext, as the user chose                                      |
+| S11 | send | a reply to inline-PGP encrypted mail is refused while Encrypt is off, then sent encrypted                                |
 | R1  | read | Bob-signed mail shows "Signed (Bob … (unverified key))": nobody certified Bob's key                                      |
-| R2  | read | a body altered after signing is not shown as signed and gets a warning banner                                                                      |
+| R2  | read | a body altered after signing is not shown as signed and gets a warning banner                                            |
 | R3  | read | unsigned mail from a key whose user ID contains gpg status text is not shown as signed (signature-forgery regression)    |
 | R4  | read | encrypted + signed mail decrypts and shows Bob's signature                                                               |
 | R5  | read | plain mail claims no signature                                                                                           |
@@ -62,7 +65,9 @@ run on GitHub-hosted runners: they cannot host macOS VMs.
   them:
   - Keyboard focus in a compose window follows only Tab, so fields are filled
     in Tab order. Setting AXFocused or clicking a field looks like it works
-    but doesn't.
+    but doesn't. In a forward window the Tab order passes the Encrypt and Sign
+    buttons before the body, so `reply.applescript` tabs until the body has
+    focus.
   - `activate` from SSH is ignored while another app is in front (Finder after
     boot); `front.applescript` hides that app first.
   - System Events finds windows by name: a renamed or stray "New Message"
@@ -108,8 +113,8 @@ The run clones `alp-e2e-26-golden` (override with `ALP_E2E_GOLDEN`). To build it
    the same for `NSAutomaticCapitalizationEnabled` and
    `NSAutomaticPeriodSubstitutionEnabled`.
 10. Privacy & Security → Accessibility: add `/usr/libexec/sshd-keygen-wrapper`
-   (the process macOS holds responsible for SSH sessions). Allow Mail
-   automation when the first `osascript` asks.
+    (the process macOS holds responsible for SSH sessions). Allow Mail
+    automation when the first `osascript` asks.
 11. Empty Mail's mailboxes and Mailpit, shut the VM down, and
     `tart clone alp-e2e-26 alp-e2e-26-golden`.
 

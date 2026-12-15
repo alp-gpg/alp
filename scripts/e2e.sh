@@ -218,15 +218,23 @@ alive R4
 # Alp must refuse to send it in plaintext (Mail offers Cancel / Send Anyway).
 out=$(vm "osascript ~/e2e/reply.applescript 'E2E R4 encrypted+signed' marker-s6-secret
     sh ~/e2e/send.sh 'Re: E2E R4 encrypted+signed' marker-s6-secret on off
-    osascript -e 'tell application \"System Events\" to tell process \"Mail\"' \
-        -e 'set s to sheet 1 of (first window whose name starts with \"Re: E2E R4\")' \
-        -e 'set t to value of every static text of s' -e 'click button \"Cancel\" of s' -e 'return t' -e 'end tell'" 2>&1 || true)
+    osascript ~/e2e/sheet.applescript 'Re: E2E R4' Cancel" 2>&1 || true)
 expect "S6 a plaintext reply to encrypted mail is not sent" "$out" "no message with subject 'Re: E2E R4"
 expect "S6 Alp says why" "$out" "This quotes an encrypted message"
 out=$(vm "sh ~/e2e/send.sh 'Re: E2E R4 encrypted+signed' marker-s6-secret on on" || true)
 expect "S6 reply sent encrypted" "$out" "plaintext_on_wire=false"
 expect "S6 Bob decrypts the reply" "$out" "decrypted_has_marker=true"
 alive S6
+# A forward quotes the original too.
+out=$(vm "osascript ~/e2e/reply.applescript 'E2E R4 encrypted+signed' marker-s9-secret forward bob@alp.test
+    sh ~/e2e/send.sh 'Fwd: E2E R4 encrypted+signed' marker-s9-secret on off
+    osascript ~/e2e/sheet.applescript 'Fwd: E2E R4' Cancel" 2>&1 || true)
+expect "S9 a plaintext forward of encrypted mail is not sent" "$out" "no message with subject 'Fwd: E2E R4"
+expect "S9 Alp says why" "$out" "This quotes an encrypted message"
+out=$(vm "sh ~/e2e/send.sh 'Fwd: E2E R4 encrypted+signed' marker-s9-secret on on" || true)
+expect "S9 forward sent encrypted" "$out" "plaintext_on_wire=false"
+expect "S9 Bob decrypts the forward" "$out" "decrypted_has_marker=true"
+alive S9
 out=$(receive plain "E2E R5 plain")
 expect "R5 message read" "$out" "Plain test message."
 refuse_decoded "R5 plain mail claims no signature" "$out" "Signed"
@@ -250,6 +258,16 @@ out=$(receive enc-unsigned "E2E R8 encrypted, unsigned")
 expect "R8 shown as encrypted" "$out" "Encrypted"
 refuse_decoded "R8 not shown as signed" "$out" "Signed"
 alive R8
+# Send Anyway stays the user's choice: Mail then sends the reply as Alp
+# encoded it with Encrypt off.
+out=$(vm "osascript ~/e2e/reply.applescript 'E2E R8 encrypted, unsigned' marker-s10-visible
+    sh ~/e2e/send.sh 'Re: E2E R8 encrypted, unsigned' marker-s10-visible on off
+    osascript ~/e2e/sheet.applescript 'Re: E2E R8' 'Send Anyway'
+    /usr/bin/python3 ~/e2e/check_sent.py 'Re: E2E R8 encrypted, unsigned' marker-s10-visible" 2>&1 || true)
+expect "S10 Alp warns first" "$out" "This quotes an encrypted message"
+expect "S10 Send Anyway sends it signed" "$out" "signed_by_alice=true"
+expect "S10 in plaintext, as chosen" "$out" "plaintext_on_wire=true"
+alive S10
 out=$(receive nested "E2E R9 signed part inside mixed")
 expect "R9 message read" "$out" "Attacker text outside the signature."
 refuse_decoded "R9 a signed inner part does not sign the message" "$out" "Signed"
@@ -271,6 +289,15 @@ expect "R13 decrypted" "$out" "This is an inline test message from Bob."
 expect "R13 signed by Bob" "$out" "Signed (Bob Test <bob@alp.test>"
 expect "R13 encrypted" "$out" "Encrypted"
 alive R13
+out=$(vm "osascript ~/e2e/reply.applescript 'E2E R13 inline encrypted' marker-s11-secret
+    sh ~/e2e/send.sh 'Re: E2E R13 inline encrypted' marker-s11-secret on off
+    osascript ~/e2e/sheet.applescript 'Re: E2E R13' Cancel" 2>&1 || true)
+expect "S11 a plaintext reply to inline-encrypted mail is not sent" "$out" "no message with subject 'Re: E2E R13"
+expect "S11 Alp says why" "$out" "This quotes an encrypted message"
+out=$(vm "sh ~/e2e/send.sh 'Re: E2E R13 inline encrypted' marker-s11-secret on on" || true)
+expect "S11 reply sent encrypted" "$out" "plaintext_on_wire=false"
+expect "S11 Bob decrypts the reply" "$out" "decrypted_has_marker=true"
+alive S11
 for k in efail-mime efail-inline; do
     out=$(receive $k "E2E R15 $k")
     refuse "R15 $k: nothing decrypted into attacker HTML" "$out" "This is an encrypted test message."

@@ -63,7 +63,7 @@ risk or no end-to-end test), **limitation** (known and accepted).
 | Plaintext draft on disk or on the IMAP server | While encrypt is on, Mail stores no draft at all (macOS 26.6, POP account; a plain draft is stored) | S7 | partial: not verified with IMAP; such a draft is lost if Mail crashes |
 | Signing unsent text, or freezing Mail, on draft autosave | A sign-only draft is saved unsigned and signed only on send; Mail's message store deadlocked autosaving a signed draft | S8 | covered |
 | Attachments or non-ASCII text corrupted, or a deadlock on large bodies | Byte-level MIME handling; concurrent pipe I/O                                                                                               | S5                                   | covered                                       |
-| A reply to encrypted mail goes out in plaintext | Mail's Encrypt toggle keeps its last state and MailKit cannot turn it on, so Alp refuses the send while Encrypt is off (Mail offers Send Anyway) | S6 | covered; Send Anyway is the user's choice |
+| A reply to or forward of encrypted mail goes out in plaintext | Mail's Encrypt toggle keeps its last state and MailKit cannot turn it on, so Alp refuses the send while Encrypt is off (Mail offers Send Anyway), for PGP/MIME and inline PGP alike | S6, S9, S10, S11 | covered; Send Anyway is the user's choice |
 | Subject and other headers in plaintext                                 | —                                                                                                                                           | —                                    | limitation: no protected headers              |
 | Recipient key IDs visible to a passive observer                        | —                                                                                                                                           | —                                    | limitation: inherent to OpenPGP, except Bcc   |
 
@@ -114,5 +114,3 @@ Ordered by value:
    reply cannot yet tell "unsigned" from "invalid signature", so Mail shows
    only "Encrypted".
 9. Confirm draft behavior on an IMAP account.
-10. Check that a reply to an inline-PGP encrypted message is also refused while
-    Encrypt is off (verified for PGP/MIME only).

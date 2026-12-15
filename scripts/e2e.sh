@@ -88,7 +88,7 @@ codesign --verify --deep --strict /Applications/Alp.app
 pluginkit -a /Applications/Alp.app/Contents/PlugIns/AlpExtension.appex
 for _ in $(seq 1 30); do pluginkit -m -i app.alp.Alp.extension | grep -q app.alp && break; sleep 1; done
 pluginkit -m -i app.alp.Alp.extension | grep -q app.alp || { echo "Alp extension did not register" >&2; exit 1; }
-cp "$S"/*.applescript "$S"/*.py "$S"/*.sh "$S"/*.conf ~/e2e/
+cp "$S"/*.applescript "$S"/*.py "$S"/*.sh "$S"/*.conf "$S"/*.swift ~/e2e/
 nohup ~/e2e/start-mailpit.sh >~/e2e/mailpit.log 2>&1 &
 # IMAP account (golden image step 6): Dovecot without TLS on 127.0.0.1:1143,
 # tlsproxy.py adds the TLS Mail requires on 1993.
@@ -457,6 +457,18 @@ vm "/usr/bin/python3 ~/e2e/inject.py enc-passphrase2 'E2E P4 erin' >/dev/null"
 out=$(opened "E2E P4 erin" e2e-pass)
 expect "P4 another key still prompts and decrypts" "$out" "This is an encrypted test message."
 alive P4
+
+echo "==> Other clients"
+# A process that is neither Alp nor its extension calls both helper services.
+# A missing service fails with 4099; a refused client sees 4097 (interrupted).
+out=$(vm 'swiftc -O -module-cache-path /tmp/xpcprobe-cache -o /tmp/xpcprobe ~/e2e/xpcprobe.swift 2>&1 | tail -2
+    for s in app.alp.Alp.helper app.alp.Alp.helper.ext; do echo "$s: $(/tmp/xpcprobe $s)"; done
+    echo refused=$(/usr/bin/log show --last 1m --predicate "process == \"AlpHelper\"" 2>/dev/null |
+        grep -c "forbidden due to code signing requirement")' || true)
+expect "H1 the app service refuses another client" "$out" "app.alp.Alp.helper: error 4097"
+expect "H1 the extension service refuses another client" "$out" "app.alp.Alp.helper.ext: error 4097"
+refuse "H1 no reply reached the other client" "$out" "reply"
+expect "H1 the helper logged both refusals" "$out" "refused=2"
 
 echo "==> Attachments"
 # Last: a failed attach panel can leave Mail unresponsive for every later step.

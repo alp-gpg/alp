@@ -16,7 +16,7 @@ set -euo pipefail
 {
 cd "$(dirname "$0")/.."
 
-GOLDEN=${ALP_E2E_GOLDEN:-alp-e2e-26-golden}
+GOLDEN=${ALP_E2E_GOLDEN:-alp-e2e-26-golden2}
 KEY=${ALP_E2E_KEY:-$HOME/.config/alp-e2e/id_ed25519}
 TEAM=${APPLE_TEAM_ID:-3G6WR6H4M5}
 # The golden image registered the helper for this build number; reusing it
@@ -71,6 +71,10 @@ echo "==> Installing build and test tools"
 vm 'set -e
 S="/Volumes/My Shared Files/e2e"
 osascript -e "tell application \"Mail\" to quit" >/dev/null 2>&1 || true
+# Quit right after boot can hit an exception in Mail (it reloads the IMAP
+# account, whose server is not up yet) that leaves Mail running without windows.
+for _ in $(seq 1 10); do pgrep -qx Mail || break; sleep 1; done
+/usr/bin/pkill -9 -x Mail || true
 osascript -e "tell application \"Alp\" to quit" >/dev/null 2>&1 || true
 # Delete, never move: the registered helper follows a moved bundle and would
 # keep running the old binary from wherever it went.
@@ -84,8 +88,15 @@ codesign --verify --deep --strict /Applications/Alp.app
 pluginkit -a /Applications/Alp.app/Contents/PlugIns/AlpExtension.appex
 for _ in $(seq 1 30); do pluginkit -m -i app.alp.Alp.extension | grep -q app.alp && break; sleep 1; done
 pluginkit -m -i app.alp.Alp.extension | grep -q app.alp || { echo "Alp extension did not register" >&2; exit 1; }
-cp "$S"/*.applescript "$S"/*.py "$S"/*.sh ~/e2e/
+cp "$S"/*.applescript "$S"/*.py "$S"/*.sh "$S"/*.conf ~/e2e/
 nohup ~/e2e/start-mailpit.sh >~/e2e/mailpit.log 2>&1 &
+# IMAP account (golden image step 6): Dovecot without TLS on 127.0.0.1:1143,
+# tlsproxy.py adds the TLS Mail requires on 1993.
+if [ -x /opt/homebrew/sbin/dovecot ]; then
+    mkdir -p ~/e2e/imap
+    sudo -n /opt/homebrew/sbin/dovecot -c ~/e2e/dovecot.conf </dev/null >/dev/null 2>&1
+    nohup /usr/bin/python3 ~/e2e/tlsproxy.py ~/e2e/pop3.crt ~/e2e/pop3.key </dev/null >~/e2e/imap/tlsproxy.log 2>&1 &
+fi
 # Stand-in attacker server for the EFAIL scenarios: requests land in leak.log.
 mkdir -p /tmp/leakroot && (cd /tmp/leakroot && nohup /usr/bin/python3 -m http.server 8099 --bind 127.0.0.1 >/tmp/leak.log 2>&1 &)
 for _ in $(seq 1 20); do curl -sf -X DELETE http://127.0.0.1:8025/api/v1/messages >/dev/null && break; sleep 1; done
@@ -162,16 +173,23 @@ out=$(vm "osascript ~/e2e/compose.applescript 'E2E S4 no key' x nokey@alp.test >
     osascript ~/e2e/discard.applescript 'E2E S4 no key'" || true)
 expect "S4 encrypt unavailable without the recipient's key" "$out" "encrypt value=0 enabled=false"
 alive S4
-# draft <subject> <sign on|off> <encrypt on|off>: save a draft, wait past one autosave, and
-# count files under ~/Library/Mail holding its body in plaintext.
+# draft <subject> <sign on|off> <encrypt on|off> [imap]: save a draft (from the
+# IMAP account with "imap"), wait past one autosave, and count files holding
+# its body in plaintext under ~/Library/Mail and on the IMAP server, and the
+# server's PGP-encrypted copies of it.
 draft() {
+    local from=":"
+    [ "${4:-}" = imap ] && from="osascript ~/e2e/from.applescript '$1' 'Alice IMAP – alice-imap@alp.test'"
     vm "osascript ~/e2e/compose.applescript '$1' 'marker-$1' bob@alp.test >/dev/null
+        $from
         osascript ~/e2e/toggle.applescript '$1' 'digitally sign' $2
         osascript ~/e2e/toggle.applescript '$1' encrypt $3
         osascript -e 'tell application \"System Events\" to tell process \"Mail\"' \
             -e 'click menu item \"Save\" of menu \"File\" of menu bar 1' -e 'end tell' >/dev/null
         sleep 35
         echo plaintext_copies=\$(grep -rla 'marker-$1' ~/Library/Mail | wc -l | tr -d ' ')
+        echo server_copies=\$(grep -rla 'marker-$1' ~/e2e/imap/home 2>/dev/null | wc -l | tr -d ' ')
+        echo server_encrypted=\$(grep -rla 'Subject: $1' ~/e2e/imap/home 2>/dev/null | xargs grep -la 'BEGIN PGP MESSAGE' | wc -l | tr -d ' ')
         osascript ~/e2e/discard.applescript '$1'" || true
 }
 # Control first: without encryption the draft must be on disk, or the check
@@ -189,6 +207,22 @@ out=$(draft "E2E S8 signed draft" on off)
 expect "S8 sign was on" "$out" "digitally sign value=1"
 expect "S8 the draft is stored" "$out" "plaintext_copies=1"
 alive S8
+# The same on an IMAP account, where Mail stores drafts on the server.
+out=$(draft "E2E S12 control" off off imap)
+expect "S12 drafts from the IMAP account" "$out" "from: Alice IMAP"
+refuse "S12 control: a plain draft reaches the IMAP server" "$out" "server_copies=0"
+alive S12
+out=$(draft "E2E S12 draft" on on imap)
+expect "S12 encrypt was on" "$out" "encrypt value=1"
+expect "S12 no plaintext copy of an encrypted draft on the server" "$out" "server_copies=0"
+refuse "S12 Mail stores it encrypted instead" "$out" "server_encrypted=0"
+expect "S12 none on disk either" "$out" "plaintext_copies=0"
+alive S12
+out=$(draft "E2E S13 signed draft" on off imap)
+expect "S13 sign was on" "$out" "digitally sign value=1"
+refuse "S13 the sign-only draft reaches the server" "$out" "server_copies=0"
+expect "S13 unsigned and unencrypted" "$out" "server_encrypted=0"
+alive S13
 
 echo "==> Read path"
 out=$(receive signed "E2E R1 signed by Bob")

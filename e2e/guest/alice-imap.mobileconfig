@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+ <key>PayloadType</key><string>Configuration</string>
+ <key>PayloadVersion</key><integer>1</integer>
+ <key>PayloadIdentifier</key><string>test.alp.e2e.imap</string>
+ <key>PayloadUUID</key><string>A54140EB-2D9E-4CBF-9926-54C90B081E76</string>
+ <key>PayloadDisplayName</key><string>Alp E2E IMAP account</string>
+ <key>PayloadScope</key><string>User</string>
+ <key>PayloadContent</key><array><dict>
+  <key>PayloadType</key><string>com.apple.mail.managed</string>
+  <key>PayloadVersion</key><integer>1</integer>
+  <key>PayloadIdentifier</key><string>test.alp.e2e.imap.alice</string>
+  <key>PayloadUUID</key><string>C9F0F955-FC11-459E-8D78-007926D2F868</string>
+  <key>PayloadDisplayName</key><string>Alice IMAP</string>
+  <key>EmailAccountDescription</key><string>Alice IMAP</string>
+  <key>EmailAccountName</key><string>Alice IMAP</string>
+  <key>EmailAccountType</key><string>EmailTypeIMAP</string>
+  <key>EmailAddress</key><string>alice-imap@alp.test</string>
+  <key>IncomingMailServerHostName</key><string>127.0.0.1</string>
+  <key>IncomingMailServerPortNumber</key><integer>1993</integer>
+  <key>IncomingMailServerUseSSL</key><true/>
+  <key>IncomingMailServerAuthentication</key><string>EmailAuthPassword</string>
+  <key>IncomingMailServerUsername</key><string>imap</string>
+  <key>IncomingPassword</key><string>test</string>
+  <key>OutgoingMailServerHostName</key><string>localhost</string>
+  <key>OutgoingMailServerPortNumber</key><integer>1025</integer>
+  <key>OutgoingMailServerUseSSL</key><false/>
+  <key>OutgoingMailServerAuthentication</key><string>EmailAuthNone</string>
+ </dict></array>
+</dict></plist>

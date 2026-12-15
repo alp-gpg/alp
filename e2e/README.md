@@ -37,6 +37,8 @@ run on GitHub-hosted runners: they cannot host macOS VMs.
 | S9  | send | a forward of encrypted mail is refused while Encrypt is off, then sent encrypted                                         |
 | S10 | send | Send Anyway on that refusal sends the reply signed, in plaintext, as the user chose                                      |
 | S11 | send | a reply to inline-PGP encrypted mail is refused while Encrypt is off, then sent encrypted                                |
+| S12 | send | IMAP account: a plain draft reaches the server; with Encrypt on, Mail stores it there encrypted and signed, never in plaintext |
+| S13 | send | IMAP account: a sign-only draft is stored on the server unsigned and Mail stays responsive                               |
 | K1  | keys | Find Key gets a recipient's key from WKD (over TLS the system validates); Import turns Encrypt on                 |
 | K2  | keys | WKD serves a key without the looked-up address: refused, nothing imported                                         |
 | K3  | keys | WKD serves two keys claiming the address: refused, nothing imported                                                |
@@ -87,7 +89,7 @@ run on GitHub-hosted runners: they cannot host macOS VMs.
 
 ## Golden image (one-time)
 
-The run clones `alp-e2e-26-golden` (override with `ALP_E2E_GOLDEN`). To build it:
+The run clones `alp-e2e-26-golden2` (override with `ALP_E2E_GOLDEN`). To build it:
 
 1. `tart clone ghcr.io/cirruslabs/macos-tahoe-vanilla:<26.x> alp-e2e-26` and
    `tart run alp-e2e-26`. User and password are `admin`/`admin`.
@@ -109,6 +111,12 @@ The run clones `alp-e2e-26-golden` (override with `ALP_E2E_GOLDEN`). To build it
 6. Install `alice-mail.mobileconfig` (double-click, then System Settings →
    Device Management). Mail's AppleScript cannot create SMTP servers, hence the
    profile. Set the account to SSL (`set uses ssl of account "Alice Test" to true`).
+   For the IMAP account: `brew install dovecot`, then install
+   `alice-imap.mobileconfig` the same way. It needs its own address and SMTP
+   host name: Mail allows one account per address and one SMTP account per
+   host. Each run starts Dovecot (`dovecot.conf`, plaintext on 1143) and
+   `tlsproxy.py` (TLS on 1993, `pop3.crt`): Dovecot's own TLS drops sessions
+   right after login on macOS.
 7. Install a Developer ID build of Alp as version `0.9.99` (the number
    `scripts/e2e.sh` builds), open it, install the helper and Alp Pinentry, and
    set Alice as the default signing key.
@@ -123,7 +131,7 @@ The run clones `alp-e2e-26-golden` (override with `ALP_E2E_GOLDEN`). To build it
     (the process macOS holds responsible for SSH sessions). Allow Mail
     automation when the first `osascript` asks.
 11. Empty Mail's mailboxes and Mailpit, shut the VM down, and
-    `tart clone alp-e2e-26 alp-e2e-26-golden`.
+    `tart clone alp-e2e-26 alp-e2e-26-golden2`.
 
 Refresh the golden image when the helper's launchd plist changes: runs reuse
 the golden image's helper registration.

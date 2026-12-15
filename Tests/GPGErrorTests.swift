@@ -16,6 +16,7 @@ struct GPGErrorTests {
             .importRejected("bad key material"),
             .timedOut,
             .ambiguousRecipient("a@b.com"),
+            .cancelled(keyIDs: []),
         ]
         for error in cases {
             #expect(error.errorDescription != nil)

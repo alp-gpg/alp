@@ -286,16 +286,17 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         return try await runGPG(args, input: data)
     }
 
-    func _decrypt(_ data: Data) async throws -> (Data, String?, String?) {
-        let args = [
-            "--yes", "--decrypt", "--status-fd", "2",
-            "--max-output", String(Self.maxDecryptOutput),
-            "--output", "-",
-        ]
-        // We need stderr for the status output (signer fingerprint), stdout for plaintext.
-        // Run with a custom setup to capture both separately.
-        return try await runGPGWithStatus(args, input: data)
-    }
+    /// Mail decodes every new message as it arrives and retries a failed
+    /// decode several times, and each gpg call can prompt for a passphrase.
+    /// So decrypts run one at a time, and for `cancelQuietPeriod` after the
+    /// user cancels a prompt they run with `--pinentry-mode cancel`: a cached
+    /// or passphrase-less key still decrypts, the cancelled key stays silent,
+    /// and any other key still prompts.
+    var decryptBusy = false
+    var decryptWaiters: [CheckedContinuation<Void, Never>] = []
+    var quietUntil = Date.distantPast
+    var quietKeyIDs: Set<String> = []
+    static let cancelQuietPeriod: TimeInterval = 30 // GPGError.cancelled names this value
 
     /// Returns (signature, micalgHashName). micalg is derived from the SIG_CREATED
     /// status line so the outgoing PGP/MIME header matches the actual hash algorithm
@@ -1310,13 +1311,14 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
     }
 
     /// Run gpg and capture stdout (plaintext) while parsing status-fd on stderr (signer info).
-    private func runGPGWithStatus(
+    func runGPGWithStatus(
         _ args: [String], input: Data? = nil,
     ) async throws -> (Data, String?, String?) {
         let (stdout, stderr, exitCode) = try await runGPGRaw(args, input: input)
         let stderrText = GPGHelper.gpgText(stderr)
 
         guard exitCode == 0 else {
+            if let keyIDs = Self.cancelledKeyIDs(stderrText) { throw GPGError.cancelled(keyIDs: keyIDs) }
             throw GPGError.processError(exitCode: exitCode, stderr: stderrText)
         }
         try Self.requireDecryptionOkay(stderrText)

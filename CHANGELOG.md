@@ -3,6 +3,15 @@
 Releases before 0.9.4: <https://github.com/alp-gpg/alp/releases>. Release
 process: [BUILDING.md → Each release](BUILDING.md#each-release).
 
+## Unreleased
+
+- **Fixed: Cancel on the passphrase prompt did not stop it.** Mail retries a
+  failed decode several times and decodes new mail as it arrives, and every
+  attempt asked for the passphrase again: about nine prompts for one message,
+  one for each locked message that arrived. Alp now decrypts one message at a
+  time, and after a Cancel it does not ask again for that key for 30 seconds;
+  mail to other keys still prompts.
+
 ## 0.9.5
 
 - **Security: a tampered or forged signature was shown as valid.** For a

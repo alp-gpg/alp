@@ -22,6 +22,9 @@ usage: inject.py <kind> <subject>
                    encrypted PGP/MIME part, in multipart/mixed
   efail-inline     EFAIL with an armored message inside an HTML <img> URL
   inline-encrypted armored message (to Alice, signed by Bob) in text/plain
+  enc-passphrase   PGP/MIME encrypted by Bob to Alice's passphrase-protected
+                   second key (~/e2e/dana.fpr)
+  enc-passphrase2  the same, to a third passphrase-protected key (~/e2e/erin.fpr)
 """
 import os, smtplib, subprocess, sys, uuid
 
@@ -63,9 +66,9 @@ def signed(subject, tamper=False):
     return envelope("Bob Test <bob@alp.test>", subject, ct, body)
 
 
-def encrypted(subject, home, sender, sign):
+def encrypted(subject, home, sender, sign, to=ALICE_FPR):
     inner = crlf("Content-Type: text/plain; charset=utf-8\n\nThis is an encrypted test message.\n")
-    args = ["--armor", "--encrypt", "-r", ALICE_FPR] + (["--sign"] if sign else [])
+    args = ["--armor", "--encrypt", "-r", to] + (["--sign"] if sign else [])
     cipher = crlf(gpg(home, *args, data=inner.encode()).decode())
     b = "ENC" + uuid.uuid4().hex
     body = (f"--{b}\r\nContent-Type: application/pgp-encrypted\r\n\r\nVersion: 1\r\n\r\n"
@@ -189,6 +192,10 @@ def main():
         "revoked-key": lambda: signed_by(signer_home("revoked", "Revoked Test <rev@alp.test>"),
                                          subject, "Revoked Test <rev@alp.test>"),
         "enc-unsigned": lambda: encrypted(subject, BOB, "Bob Test <bob@alp.test>", sign=False),
+        "enc-passphrase": lambda: encrypted(subject, BOB, "Bob Test <bob@alp.test>", sign=True,
+                                            to=open(os.path.join(E2E, "dana.fpr")).read().strip()),
+        "enc-passphrase2": lambda: encrypted(subject, BOB, "Bob Test <bob@alp.test>", sign=True,
+                                             to=open(os.path.join(E2E, "erin.fpr")).read().strip()),
         "nested": lambda: nested(subject),
         "inline-signed": lambda: inline(subject, "signed"),
         "inline-tampered": lambda: inline(subject, "tampered"),

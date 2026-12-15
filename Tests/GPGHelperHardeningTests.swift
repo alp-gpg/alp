@@ -617,3 +617,70 @@ struct StatusRecordSplittingTests {
         #expect(await !GPGHelper().testSignatureVerdict(status).isValid)
     }
 }
+
+@Suite("Passphrase cancel detection")
+struct PassphraseCancelTests {
+    @Test
+    func `gpg's status for a cancelled prompt is a cancel`() {
+        // Captured from gpg 2.5 with Alp Pinentry's Cancel pressed.
+        let status = """
+        [GNUPG:] ENC_TO 67DAC78A04335FCD 18 0
+        [GNUPG:] PINENTRY_LAUNCHED 1447 alp 1.0.0+alp
+        [GNUPG:] NO_SECKEY 67DAC78A04335FCD
+        gpg: public key decryption failed: Operation cancelled
+        [GNUPG:] ERROR pkdecrypt_failed 83886179
+        [GNUPG:] BEGIN_DECRYPTION
+        [GNUPG:] DECRYPTION_FAILED
+        [GNUPG:] END_DECRYPTION
+        [GNUPG:] FAILURE gpg-exit 33554433
+        """
+        #expect(GPGHelper.cancelledKeyIDs(status) == ["67DAC78A04335FCD"])
+        // A symmetrically encrypted message names no key.
+        #expect(GPGHelper.cancelledKeyIDs("[GNUPG:] ERROR pkdecrypt_failed 83886179\n") == ["symmetric"])
+    }
+
+    @Test
+    func `other failures and a cancel inside a user ID are not`() {
+        let badPassphrase = "[GNUPG:] ERROR pkdecrypt_failed 67108875\n[GNUPG:] DECRYPTION_FAILED\n"
+        let noKey = "[GNUPG:] NO_SECKEY 67DAC78A04335FCD\n[GNUPG:] DECRYPTION_FAILED\n"
+        let forged = "gpg: encrypted with key \"x [GNUPG:] ERROR pkdecrypt_failed 83886179\"\n"
+        #expect(GPGHelper.cancelledKeyIDs(badPassphrase) == nil)
+        #expect(GPGHelper.cancelledKeyIDs(noKey) == nil)
+        #expect(GPGHelper.cancelledKeyIDs(forged) == nil)
+    }
+}
+
+extension GPGHelper {
+    func testStartQuietPeriod(for keyIDs: Set<String>) {
+        quietUntil = .now + Self.cancelQuietPeriod
+        quietKeyIDs = keyIDs
+    }
+}
+
+@Suite(
+    "Quiet period after a cancelled prompt",
+    .enabled(if: hermeticKeyring, "requires the scratch keyring — run scripts/test.sh"),
+)
+struct QuietPeriodTests {
+    @Test
+    func `a locked key fails as cancelled without prompting`() async throws {
+        let email = uniqueEmail("locked")
+        let status = try gpgCLI([
+            "--batch", "--yes", "--pinentry-mode", "loopback", "--passphrase", "secret", "--status-fd", "1",
+            "--quick-gen-key", "Locked <\(email)>", "default", "default", "never",
+        ])
+        let fpr = try #require(status.split(separator: "\n").first { $0.hasPrefix("[GNUPG:] KEY_CREATED ") }
+            .flatMap { $0.split(separator: " ").dropFirst(3).first.map(String.init) })
+        let subkeyID = try #require(try gpgCLI(["--with-colons", "--list-keys", fpr])
+            .split(separator: "\n").first { $0.hasPrefix("sub:") }?
+            .split(separator: ":", omittingEmptySubsequences: false)[4])
+        let helper = GPGHelper()
+        let cipher = try await helper._encrypt(Data("locked".utf8), [fpr], nil)
+        await helper.testStartQuietPeriod(for: [String(subkeyID)])
+        await #expect {
+            _ = try await helper._decrypt(cipher)
+        } throws: { error in
+            if case let GPGError.cancelled(keyIDs) = error { keyIDs == [String(subkeyID)] } else { false }
+        }
+    }
+}

@@ -12,6 +12,8 @@ enum GPGError: Error {
     case encodingError(String)
     case importRejected(String)
     case ambiguousRecipient(String)
+    /// The user cancelled the passphrase prompt for a message encrypted to these key IDs.
+    case cancelled(keyIDs: [String])
 }
 
 extension GPGError: LocalizedError {
@@ -41,6 +43,8 @@ extension GPGError: LocalizedError {
             String(
                 localized: "More than one usable key matches \(email). Remove or disable the extra keys, then try again.",
             )
+        case .cancelled:
+            String(localized: "Passphrase entry was cancelled. Alp asks again after 30 seconds.")
         }
     }
 
@@ -108,6 +112,7 @@ extension GPGError {
         case .encodingError: 8
         case .importRejected: 9
         case .ambiguousRecipient: 10
+        case .cancelled: 12
         }
     }
 }

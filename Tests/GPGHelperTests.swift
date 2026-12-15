@@ -54,6 +54,20 @@ struct GPGHelperTests {
     }
 
     @Test
+    func `Concurrent decrypts all finish, one at a time`() async throws {
+        let fp = try await firstSecretKeyFingerprint()
+        let cipher = try await helper._encrypt(Data("queued".utf8), [fp], nil)
+        let helper = helper
+        let results = try await withThrowingTaskGroup(of: Data.self) { group in
+            for _ in 0 ..< 5 {
+                group.addTask { try await helper._decrypt(cipher).0 }
+            }
+            return try await group.reduce(into: []) { $0.append($1) }
+        }
+        #expect(results == Array(repeating: Data("queued".utf8), count: 5))
+    }
+
+    @Test
     func `Sign and verify (detached)`() async throws {
         let fp = try await firstSecretKeyFingerprint()
         let data = Data("Signed message".utf8)

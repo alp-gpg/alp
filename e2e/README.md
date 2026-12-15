@@ -37,6 +37,10 @@ run on GitHub-hosted runners: they cannot host macOS VMs.
 | S9  | send | a forward of encrypted mail is refused while Encrypt is off, then sent encrypted                                         |
 | S10 | send | Send Anyway on that refusal sends the reply signed, in plaintext, as the user chose                                      |
 | S11 | send | a reply to inline-PGP encrypted mail is refused while Encrypt is off, then sent encrypted                                |
+| P1  | read | a passphrase-protected key: Alp Pinentry asks, the message then decrypts                                                  |
+| P2  | read | Cancel stops the prompts (Mail retries a failed decode); opening the message 30 s later asks again                    |
+| P3  | read | five locked messages arriving at once: one prompt, one Cancel silences the rest; one passphrase unlocks all           |
+| P4  | read | after a Cancel, mail to another locked key still prompts                                                                |
 | R1  | read | Bob-signed mail shows "Signed (Bob … (unverified key))": nobody certified Bob's key                                      |
 | R2  | read | a body altered after signing is not shown as signed and gets a warning banner                                            |
 | R3  | read | unsigned mail from a key whose user ID contains gpg status text is not shown as signed (signature-forgery regression)    |

@@ -51,7 +51,7 @@ risk or no end-to-end test), **limitation** (known and accepted).
 | EFAIL direct exfiltration (attacker HTML around an encrypted part) | Nested encrypted parts are never decrypted; inline armor must start the body                              | R15                        | covered                                                                                            |
 | EFAIL CFB/MDC gadgets (modified ciphertext)                        | `DECRYPTION_OKAY` required; gpg ≥ 2.2.8 rejects a missing MDC                                             | `GPGTamperResistanceTests` | partial: the gpg floor is 2.2.14 for `--show-keys`; a 2.4 floor would also reject SHA-1 signatures |
 | Remote content in decrypted HTML (read tracking, IP)               | Mail's "Protect Mail Activity" / "Load remote content" setting                                            | —                          | limitation: Mail's setting; recommend Protect Mail Activity                                        |
-| Auto-decrypt on display prompts for a passphrase per message       | Bounded timeouts; never returns ciphertext as the body                                                    | —                          | partial: no cap on concurrent gpg calls; no end-to-end pinentry test                               |
+| Auto-decrypt on display prompts for a passphrase per message | Decrypts run one at a time; after a Cancel, the cancelled key does not prompt again for 30 s (Mail retries failed decodes and decodes new mail on arrival); bounded timeouts; never returns ciphertext as the body | P1, P2, P3, P4 | covered |
 | Decompression bomb                                                 | 50 MB input cap over XPC; output caps (200 MB in memory, file decrypt 64× input, minimum 1 GiB); watchdog | `GPGHelperHardeningTests`  | covered                                                                                            |
 
 ### Sending
@@ -104,13 +104,12 @@ Ordered by value:
    The "(unverified key)" mark follows the key's validity, while the name
    shown is the primary user ID: it should follow that user ID's own validity.
 2. Fuzz `PGPMessageParser`, and run a differential corpus through real Mail.
-3. Cap concurrent gpg calls in the helper.
-4. Run an end-to-end pinentry test with a passphrase-protected key, including
-   cancel and many encrypted messages at once.
-5. Make the manifest's `expires` mandatory.
-6. Consider raising the gpg floor to 2.4 and setting cipher and digest floors.
-7. Run an end-to-end key-substitution test with a mock WKD server.
-8. Warn on an invalid signature inside an encrypted message. The decrypt
+3. Cap concurrent verify calls in the helper (decrypts already run one at a
+   time).
+4. Make the manifest's `expires` mandatory.
+5. Consider raising the gpg floor to 2.4 and setting cipher and digest floors.
+6. Run an end-to-end key-substitution test with a mock WKD server.
+7. Warn on an invalid signature inside an encrypted message. The decrypt
    reply cannot yet tell "unsigned" from "invalid signature", so Mail shows
    only "Encrypted".
-9. Confirm draft behavior on an IMAP account.
+8. Confirm draft behavior on an IMAP account.

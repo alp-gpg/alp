@@ -310,6 +310,70 @@ expect "R15 the attacker's server saw the messages' requests" "$leaks" "GET /lea
 refuse "R15 no plaintext reached the attacker's server" "$leaks" "encrypted%20test%20message"
 alive R15
 
+echo "==> Passphrase prompts"
+# Dana and Erin are Alice's second and third keys, with a passphrase: Alp
+# Pinentry asks for it. Mail decodes new mail on arrival, so a prompt comes
+# without opening anything.
+vm 'eval "$(/opt/homebrew/bin/brew shellenv)"; for n in dana erin; do [ -s ~/e2e/$n.fpr ] || {
+    gpg --batch -q --pinentry-mode loopback --passphrase e2e-pass --quick-gen-key "$n <$n@alp.test>" default default never
+    gpg --list-secret-keys --with-colons $n@alp.test | awk -F: "/^fpr/{print \$10; exit}" > ~/e2e/$n.fpr
+    gpg --export $n@alp.test | gpg --homedir ~/e2e/bob-gnupg -q --import; }; done' >/dev/null 2>&1
+# arrive <subject>...: forget cached passphrases, then deliver mail to Dana's key.
+arrive() {
+    vm '/opt/homebrew/bin/gpgconf --reload gpg-agent'
+    local s; for s in "$@"; do vm "/usr/bin/python3 ~/e2e/inject.py enc-passphrase '$s' >/dev/null"; done
+    vm 'osascript -e "tell application \"Mail\" to check for new mail"' >/dev/null
+}
+shown() { # <subject>: print Mail's rendering of a delivered message
+    vm "osascript ~/e2e/read.applescript '$1' 2>&1" || true
+}
+# opened <subject> <passphrase|--cancel>: open the message while answering any prompt.
+opened() {
+    vm "osascript ~/e2e/read.applescript '$1' > ~/e2e/read.out 2>&1 & p=\$!
+        osascript ~/e2e/pinentry.applescript '$2' 20; wait \$p; cat ~/e2e/read.out" || true
+}
+arrive "E2E P1 passphrase"
+out=$(vm "osascript ~/e2e/pinentry.applescript e2e-pass 40" || true)
+expect "P1 Alp Pinentry asks for Dana's passphrase" "$out" "dana <dana@alp.test>"
+out=$(shown "E2E P1 passphrase")
+expect "P1 decrypted after the passphrase" "$out" "This is an encrypted test message."
+expect "P1 signed by Bob" "$out" "Signed (Bob Test <bob@alp.test>"
+alive P1
+# Mail retries a failed decode several times: each retry used to prompt again,
+# so Cancel could not stop the prompts.
+arrive "E2E P2 cancel"
+out=$(vm "osascript ~/e2e/pinentry.applescript --cancel 40" || true)
+expect "P2 a prompt to cancel" "$out" "prompt: "
+out=$(vm "osascript ~/e2e/pinentry.applescript --cancel 15" || true)
+expect "P2 Cancel stops the prompts" "$out" "no prompt"
+out=$(shown "E2E P2 cancel")
+refuse "P2 nothing decrypted after Cancel" "$out" "This is an encrypted test message."
+sleep 35 # past Alp's quiet period after a Cancel
+out=$(opened "E2E P2 cancel" e2e-pass)
+expect "P2 opening it again later prompts and decrypts" "$out" "This is an encrypted test message."
+alive P2
+# Five locked messages at once: one Cancel silences them all.
+arrive "E2E P3 many 1" "E2E P3 many 2" "E2E P3 many 3" "E2E P3 many 4" "E2E P3 many 5"
+out=$(vm "osascript ~/e2e/pinentry.applescript --cancel 40" || true)
+expect "P3 a prompt for five messages" "$out" "prompt: "
+out=$(vm "osascript ~/e2e/pinentry.applescript --cancel 20" || true)
+expect "P3 one Cancel silences the rest" "$out" "no prompt"
+sleep 35
+out=$(opened "E2E P3 many 3" e2e-pass)
+expect "P3 the opened message decrypts" "$out" "This is an encrypted test message."
+out=$(opened "E2E P3 many 5" --cancel)
+refuse "P3 the others need no second prompt" "$out" "prompt: "
+expect "P3 the others decrypt" "$out" "This is an encrypted test message."
+alive P3
+# A Cancel silences only the key it was for: Erin's mail still prompts.
+arrive "E2E P4 dana"
+out=$(vm "osascript ~/e2e/pinentry.applescript --cancel 40" || true)
+expect "P4 Dana's prompt cancelled" "$out" "dana <dana@alp.test>"
+vm "/usr/bin/python3 ~/e2e/inject.py enc-passphrase2 'E2E P4 erin' >/dev/null"
+out=$(opened "E2E P4 erin" e2e-pass)
+expect "P4 another key still prompts and decrypts" "$out" "This is an encrypted test message."
+alive P4
+
 echo "==> Attachments"
 # Last: a failed attach panel can leave Mail unresponsive for every later step.
 # 2 MB of random bytes: large enough for the old gpg pipe deadlock.

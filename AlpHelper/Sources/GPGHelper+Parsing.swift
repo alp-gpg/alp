@@ -23,6 +23,24 @@ extension GPGHelper {
         }
     }
 
+    /// If gpg failed because the passphrase prompt was cancelled (an `ERROR`
+    /// record whose code is GPG_ERR_CANCELED (99) or GPG_ERR_FULLY_CANCELED
+    /// (198); the high bits only name the error source), the key IDs the
+    /// message was encrypted to (`ENC_TO`), or "symmetric" for a message
+    /// with none, so its retries stay silent too; otherwise nil.
+    static func cancelledKeyIDs(_ statusText: String) -> [String]? {
+        let records = statusRecords(statusText)
+        let cancelled = records.contains { record in
+            guard record.keyword == "ERROR", record.args.count >= 2, let code = UInt32(record.args[1]) else {
+                return false
+            }
+            return [99, 198].contains(code & 0xFFFF)
+        }
+        guard cancelled else { return nil }
+        let keyIDs = records.filter { $0.keyword == "ENC_TO" }.compactMap(\.args.first)
+        return keyIDs.isEmpty ? ["symmetric"] : keyIDs
+    }
+
     /// Parses gpg's `--status-fd` output for a single signature.
     ///
     /// `isValid` is true ONLY for a `GOODSIG` — a cryptographically-good

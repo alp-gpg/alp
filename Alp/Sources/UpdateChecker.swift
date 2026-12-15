@@ -28,10 +28,10 @@ final class UpdateChecker {
         let sha256: String
         /// Human-readable release notes.
         let notes: String
-        /// Optional ISO-8601 instant after which the signed manifest is stale.
-        /// Stops an attacker replaying an old (validly signed) feed to freeze
-        /// users on a release. Manifests without it never expire.
-        var expires: String?
+        /// ISO-8601 instant after which the signed manifest is stale. Stops an
+        /// attacker replaying an old (validly signed) feed to freeze users on a
+        /// release. Required: a manifest without it is malformed.
+        let expires: String
     }
 
     enum CheckResult: Equatable {
@@ -141,12 +141,10 @@ final class UpdateChecker {
         guard Self.isAllowedDownloadURL(release.url) else {
             return .failed("Update manifest points at an unexpected download URL.")
         }
-        if let expires = release.expires {
-            guard let deadline = ISO8601DateFormatter().date(from: expires) else {
-                return .failed("Update manifest was malformed.")
-            }
-            guard now < deadline else { return .failed(Self.expiredManifestMessage) }
+        guard let deadline = ISO8601DateFormatter().date(from: release.expires) else {
+            return .failed("Update manifest was malformed.")
         }
+        guard now < deadline else { return .failed(Self.expiredManifestMessage) }
         guard Self.isVersion(release.version, newerThan: currentVersion) else {
             return .upToDate
         }

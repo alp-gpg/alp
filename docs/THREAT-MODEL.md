@@ -80,7 +80,7 @@ risk or no end-to-end test), **limitation** (known and accepted).
 | ------------------------------------- | ----------------------------------------------------------------------- | -------------------- | ------------------------------------ |
 | Another process drives the helper     | Code-signing requirement per service; reduced extension protocol        | `LiveXPC` suite      | partial: no hostile-client test      |
 | Helper running an old or moved binary | Helper re-registers once per build; install deletes, never moves        | —                    | partial                              |
-| Replayed or redirected update         | Signed manifest; strictly newer version; URL allowlist; `expires` field | `UpdateCheckerTests` | partial: `expires` not yet mandatory |
+| Replayed or redirected update         | Signed manifest; strictly newer version; URL allowlist; `expires` field | `UpdateCheckerTests` | covered |
 
 ## Out of scope
 

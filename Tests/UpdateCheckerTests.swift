@@ -17,7 +17,7 @@ struct UpdateCheckerTests {
         )
     }
 
-    private let manifest = Data(#"{"version":"1.2.0","minOS":"26.0","url":"https://github.com/alp-gpg/alp/releases/download/v1.2.0/Alp-1.2.0.dmg","sha256":"abc","notes":"hi"}"#
+    private let manifest = Data(#"{"version":"1.2.0","minOS":"26.0","url":"https://github.com/alp-gpg/alp/releases/download/v1.2.0/Alp-1.2.0.dmg","sha256":"abc","notes":"hi","expires":"2099-01-01T00:00:00Z"}"#
         .utf8)
 
     @Test
@@ -148,7 +148,7 @@ struct UpdateCheckerTests {
 
     @Test
     func `evaluate fails closed on a signed manifest with a disallowed URL`() {
-        let badManifest = Data(#"{"version":"9.9.9","minOS":"26.0","url":"https://evil.com","sha256":"abc","notes":"hi"}"#
+        let badManifest = Data(#"{"version":"9.9.9","minOS":"26.0","url":"https://evil.com","sha256":"abc","notes":"hi","expires":"2099-01-01T00:00:00Z"}"#
             .utf8)
         let s = signed(badManifest)
         let vm = checker(version: "1.0.0",
@@ -193,6 +193,12 @@ struct UpdateCheckerTests {
             Issue.record("Expected updateAvailable for unexpired manifest")
             return
         }
+        let noExpiry = Data(#"{"version":"1.2.0","minOS":"26.0","url":"https://github.com/alp-gpg/alp/releases/download/v1.2.0/Alp-1.2.0.dmg","sha256":"abc","notes":"hi"}"#
+            .utf8)
+        let sn = signed(noExpiry)
+        let vmN = checker(version: "1.1.0", os: os, pubKey: sn.pubB64)
+        #expect(vmN.evaluate(manifest: noExpiry, signatureBase64: sn.sig, now: now)
+            == .failed("Update manifest was malformed."))
         let junk = expiring("tomorrow")
         let sj = signed(junk)
         let vmJ = checker(version: "1.1.0", os: os, pubKey: sj.pubB64)

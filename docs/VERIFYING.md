@@ -113,7 +113,7 @@ while streaming.
 
 The update manifest (`release.json`) is Ed25519-signed, its download URL
 is limited to `github.com/alp-gpg/alp/` and `alp-gpg.github.io/alp/`,
-and an optional signed `expires` timestamp makes the updater ignore a
+and a mandatory signed `expires` timestamp makes the updater ignore a
 stale (replayed) manifest.
 
 ## 4. Audit the source code

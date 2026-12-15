@@ -33,6 +33,8 @@ Download the signed, notarized DMG from the [releases page](https://github.com/a
 
 You need macOS 26 (Tahoe) or later (tested on macOS 27) and GnuPG (`brew install gnupg`, or the installer from <https://gnupg.org/download/>). On first launch, **General → Setup** walks you through installing the helper (`AlpHelper`, a launch agent registered via SMAppService), checking GnuPG, enabling the Mail extension, and picking a default signing key.
 
+To update, replace Alp in Applications with the new version, then **open Alp once**. Until you do, macOS doesn't load the new Mail extension: Mail shows no Alp, so encrypted mail stays unreadable and Encrypt and Sign are missing.
+
 Alp includes its own pinentry, so `pinentry-mac` is not needed. Enable it in **General → Pinentry → "Use Alp Pinentry"**. Alp never stores passphrases; gpg-agent caches them in memory for 10 minutes by default. To lengthen that, set `default-cache-ttl` / `max-cache-ttl` (seconds) in `~/.gnupg/gpg-agent.conf` and run `gpgconf --reload gpg-agent`. Logout or reboot clears the cache.
 
 ## Privacy

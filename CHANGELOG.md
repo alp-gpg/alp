@@ -11,6 +11,12 @@ process: [BUILDING.md → Each release](BUILDING.md#each-release).
   one for each locked message that arrived. Alp now decrypts one message at a
   time, and after a Cancel it does not ask again for that key for 30 seconds;
   mail to other keys still prompts.
+- **Fixed: Encrypt stayed off after importing a key in the compose window.**
+  Find Key → Import in the Alp panel added the recipient's key, but Mail only
+  rechecks whether it can encrypt when the recipients change. Alp now asks
+  Mail to reload the session after an import.
+- **Fixed: "No key found" named only keys.openpgp.org** although Find Key also
+  tries WKD, Proton and the HKPS pool.
 
 ## 0.9.5
 

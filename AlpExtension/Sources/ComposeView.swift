@@ -46,7 +46,7 @@ struct ComposeView: View {
                 .accessibilityHint("Missing public keys for \(vm.missingKeyEmails.count) recipients")
                 .popover(isPresented: $showingMissingKeys, arrowEdge: .bottom) {
                     MissingKeysView(emails: vm.missingKeyEmails) {
-                        await vm.refresh()
+                        await vm.keysImported()
                     }
                 }
             }
@@ -278,7 +278,7 @@ private struct EmailRow: View {
             }
             .padding(.leading, 4)
         case .notFound:
-            Text("No key found on keys.openpgp.org")
+            Text("No key found on keyservers or via WKD")
                 .font(.caption).foregroundStyle(.secondary)
         case let .searchError(msg):
             Text(msg).font(.caption).foregroundStyle(.red)
@@ -303,7 +303,7 @@ private enum KeyserverClient {
         var errorDescription: String? {
             switch self {
             case .notFound:
-                return "No key found on keys.openpgp.org"
+                return "No key found on keyservers or via WKD"
             case .pinningFailed:
                 return KeyserverSession.PinningError().localizedDescription
             case let .httpError(code):

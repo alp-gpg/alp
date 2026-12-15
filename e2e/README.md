@@ -37,6 +37,9 @@ run on GitHub-hosted runners: they cannot host macOS VMs.
 | S9  | send | a forward of encrypted mail is refused while Encrypt is off, then sent encrypted                                         |
 | S10 | send | Send Anyway on that refusal sends the reply signed, in plaintext, as the user chose                                      |
 | S11 | send | a reply to inline-PGP encrypted mail is refused while Encrypt is off, then sent encrypted                                |
+| K1  | keys | Find Key gets a recipient's key from WKD (over TLS the system validates); Import turns Encrypt on                 |
+| K2  | keys | WKD serves a key without the looked-up address: refused, nothing imported                                         |
+| K3  | keys | WKD serves two keys claiming the address: refused, nothing imported                                                |
 | P1  | read | a passphrase-protected key: Alp Pinentry asks, the message then decrypts                                                  |
 | P2  | read | Cancel stops the prompts (Mail retries a failed decode); opening the message 30 s later asks again                    |
 | P3  | read | five locked messages arriving at once: one prompt, one Cancel silences the rest; one passphrase unlocks all           |

@@ -71,7 +71,7 @@ risk or no end-to-end test), **limitation** (known and accepted).
 
 | Threat                                                   | Mitigation                                                                                                                                                       | Test                                                    | Status                                                                     |
 | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------- |
-| Keyserver or WKD serves another key for an address       | Import bound to the requested address or fingerprint; preview with fingerprint before import; refresh refuses a fingerprint change; pinning for keys.openpgp.org | `NetworkHardeningTests`, `KeyserverRefreshServiceTests` | partial: no binding to the real person; the user must compare fingerprints |
+| Keyserver or WKD serves another key for an address       | Import bound to the requested address or fingerprint; preview with fingerprint before import; refresh refuses a fingerprint change; pinning for keys.openpgp.org | K1, K2, K3, `NetworkHardeningTests`, `KeyserverRefreshServiceTests` | partial: no binding to the real person; the user must compare fingerprints |
 | Weak cipher forced through a recipient key's preferences | gpg defaults                                                                                                                                                     | —                                                       | partial: no explicit cipher or digest floor                                |
 
 ### Local processes and the update channel
@@ -108,8 +108,7 @@ Ordered by value:
    time).
 4. Make the manifest's `expires` mandatory.
 5. Consider raising the gpg floor to 2.4 and setting cipher and digest floors.
-6. Run an end-to-end key-substitution test with a mock WKD server.
-7. Warn on an invalid signature inside an encrypted message. The decrypt
+6. Warn on an invalid signature inside an encrypted message. The decrypt
    reply cannot yet tell "unsigned" from "invalid signature", so Mail shows
    only "Encrypted".
-8. Confirm draft behavior on an IMAP account.
+7. Confirm draft behavior on an IMAP account.

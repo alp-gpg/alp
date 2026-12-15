@@ -27,6 +27,13 @@ final class ComposeViewModel {
     /// Bumped per refresh() so a slow, older run can't overwrite a newer one.
     private var refreshGeneration = 0
 
+    /// After a recipient's key was imported: Mail asks again whether it can
+    /// encrypt (and enables Encrypt) only when the session reloads.
+    func keysImported() async {
+        await refresh()
+        session.reload()
+    }
+
     func refresh() async {
         refreshGeneration += 1
         let generation = refreshGeneration

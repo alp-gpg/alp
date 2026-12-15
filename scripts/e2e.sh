@@ -310,6 +310,48 @@ expect "R15 the attacker's server saw the messages' requests" "$leaks" "GET /lea
 refuse "R15 no plaintext reached the attacker's server" "$leaks" "encrypted%20test%20message"
 alive R15
 
+echo "==> Key lookup (WKD)"
+# A stand-in WKD server for alp.test, over TLS the system validates: Find Key
+# in the compose window's Alp panel looks keys up there. It must import only
+# a key that carries the address it was looked up for.
+out=$(vm 'eval "$(/opt/homebrew/bin/brew shellenv)"; sh ~/e2e/wkd-setup.sh
+    key() { H=~/e2e/$1-gnupg; [ -d $H ] || { mkdir -m 700 $H
+        gpg --homedir $H --batch -q --pinentry-mode loopback --passphrase "" --quick-gen-key "$2" default default never; }
+        gpg --homedir $H --export > ~/e2e/wkd/$1.key; }
+    key frank "Frank Test <frank@alp.test>"; key mallory "Mallory <mallory@evil.test>"
+    key hank "Hank Test <hank@alp.test>"; key fakehank "Hank Test <hank@alp.test>"
+    cat ~/e2e/wkd/hank.key ~/e2e/wkd/fakehank.key > ~/e2e/wkd/hank-both.key
+    put() { /usr/bin/python3 ~/e2e/wkd.py put ~/e2e/wkd "$@"; } # zsh: no word splitting of a $variable command
+    put frank@alp.test ~/e2e/wkd/frank.key; put gina@alp.test ~/e2e/wkd/mallory.key
+    put hank@alp.test ~/e2e/wkd/hank-both.key; find ~/e2e/wkd/root -type f | wc -l | sed "s/ *//;s/^/wkd_keys=/"' 2>&1 || true)
+expect "WKD server answers over TLS" "$out" "wkd_tls=404"
+expect "WKD serves three addresses" "$out" "wkd_keys=3"
+# lookup <subject> <to>: compose to <to>, Find Key and Import, then report.
+lookup() {
+    vm "osascript ~/e2e/compose.applescript '$1' 'marker-$1' $2 >/dev/null
+        osascript ~/e2e/findkey.applescript '$1' import; echo
+        /opt/homebrew/bin/gpg --list-keys --with-colons 2>/dev/null | grep -c '^uid.*$2' | sed 's/^/keys_for_address=/'
+        sleep 2; osascript ~/e2e/toggle.applescript '$1' encrypt on
+        osascript ~/e2e/discard.applescript '$1'" 2>&1 || true
+}
+out=$(lookup "E2E K1 wkd" frank@alp.test)
+expect "K1 Find Key gets Frank's key from WKD" "$out" "Source: WKD"
+expect "K1 Import leaves no missing key" "$out" "imported: no missing keys left"
+expect "K1 the key is in the keyring" "$out" "keys_for_address=1"
+expect "K1 Encrypt turns on after the import" "$out" "encrypt value=1 enabled=true"
+alive K1
+out=$(lookup "E2E K2 wkd" gina@alp.test)
+expect "K2 a key without the address is refused" "$out" "does not have a user ID for this address"
+expect "K2 nothing imported" "$out" "keys_for_address=0"
+expect "K2 Encrypt stays off" "$out" "enabled=false"
+alive K2
+out=$(lookup "E2E K3 wkd" hank@alp.test)
+expect "K3 two keys for one address are refused" "$out" "several keys instead of one"
+expect "K3 nothing imported" "$out" "keys_for_address=0"
+alive K3
+out=$(vm 'grep -c "GET /.well-known/openpgpkey/alp.test/hu/[a-z0-9]*?l=" ~/e2e/wkd/server.log' || true)
+expect "K all three lookups reached the WKD server" "$out" "3"
+
 echo "==> Passphrase prompts"
 # Dana and Erin are Alice's second and third keys, with a passphrase: Alp
 # Pinentry asks for it. Mail decodes new mail on arrival, so a prompt comes

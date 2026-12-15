@@ -41,7 +41,8 @@ risk or no end-to-end test), **limitation** (known and accepted).
 | Invalid signature inside an encrypted message | Decrypted, no signer, a warning banner; a non-zero gpg exit counts as decrypted only when the inner signature alone failed (exactly one ERRSIG/BADSIG, `DECRYPTION_OKAY`, nothing else wrong) | R16; `GPGHelperHardeningTests` | covered |
 | gpg status text in a user ID forges GOODSIG                            | Status records anchored on `[GNUPG:] `; more than one signature fails closed                                                                | R3; `GPGHelperHardeningTests`             | covered                                                                           |
 | Signed part wrapped in attacker content (partial signing)              | Only the top-level entity is parsed; multipart/signed must have exactly two parts; clearsign must be a single block covering the whole body | R9, R12                                   | covered                                                                           |
-| Key carrying someone else's name and address ("Johnny, you are fired") | Signer shown as "(unverified key)" unless the key is fully or ultimately valid                                                              | R1, R6, R14                               | partial: From is not compared with the signer, and the label is the key's user ID |
+| Key carrying someone else's name and address ("Johnny, you are fired") | Signer marked "(unverified key)" unless the user ID shown is itself fully or ultimately valid; a banner when the key has no live user ID with the From address, or only an uncertified one while the label claims a certified name (Mail compares neither) | R1, R6, R14; `SecurityHandlerEncodeTests` | covered; a message without exactly one From mailbox also gets the banner |
+| Signer label that misleads (bidi overrides, invisible or endless text) | Control and format characters stripped, name capped at 64 Unicode scalars before the mark | `SecurityHandlerEncodeTests` | covered |
 | Parser differential (Alp verifies bytes X, Mail renders Y)             | Strict byte parser: no duplicate or RFC 2231 boundary/protocol parameters, closing delimiter required, canonical CRLF for the signed part   | `PGPMessageParserTests`, `PGPMessageParserFuzzTests` | partial: no differential corpus against Mail |
 | Valid signatures from other clients shown as invalid (line endings)    | Signed part canonicalized to CRLF; decrypted part spliced in with the message's own line endings                                            | R1, R4; `GPGTamperResistanceTests`        | covered                                                                           |
 
@@ -112,9 +113,5 @@ risk or no end-to-end test), **limitation** (known and accepted).
 
 Ordered by value:
 
-1. Warn when the signer's address does not match From (Mail may do this
-   itself if the signer carries email addresses), and bound the label length.
-   The "(unverified key)" mark follows the key's validity, while the name
-   shown is the primary user ID: it should follow that user ID's own validity.
-2. Run a differential corpus through real Mail: does Mail parse each message
+1. Run a differential corpus through real Mail: does Mail parse each message
    the way `PGPMessageParser` does? (The parser itself is fuzzed.)

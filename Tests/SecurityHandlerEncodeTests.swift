@@ -108,15 +108,89 @@ struct SecurityHandlerDecodeTests {
     }
 
     @Test
-    func `a signer is marked unverified unless the key is fully or ultimately valid`() {
+    func `a signer is marked unverified unless that user ID is fully or ultimately valid`() {
         let name = "Bob <b@x>"
-        for (trust, marked) in [("ULTIMATE", false), ("FULLY", false), ("MARGINAL", true), ("UNDEFINED", true),
-                                ("NEVER", true)]
-        {
-            let shown = GPGHelper.shownSignerName(name, "[GNUPG:] TRUST_\(trust) 0 pgp\n")
-            #expect(shown == (marked ? name + " (unverified key)" : name), "\(trust)")
+        for (validity, marked) in [("u", false), ("f", false), ("m", true), ("q", true), ("-", true), ("n", true)] {
+            let shown = GPGHelper.shownSignerName(name, uidValidity: validity)
+            #expect(shown == (marked ? name + " (unverified key)" : name), "\(validity)")
         }
-        #expect(GPGHelper.shownSignerName(name, "") == name + " (unverified key)")
+        #expect(GPGHelper.shownSignerName(name, uidValidity: nil) == name + " (unverified key)")
+    }
+
+    @Test
+    func `the signer label drops control and format characters and stays short`() {
+        // U+202E would show "Bob <b@x>" reversed; a long name would push the mark out of sight.
+        #expect(GPGHelper.shownSignerName("Bob\u{202E}\u{200B} <b@x>\n", uidValidity: "u") == "Bob <b@x>")
+        #expect(GPGHelper.shownSignerName("B" + String(repeating: "\u{0301}", count: 500), uidValidity: "u")?
+            .unicodeScalars.count == GPGHelper.maxSignerNameLength)
+        let long = String(repeating: "B", count: 500)
+        let shown = GPGHelper.shownSignerName(long, uidValidity: "q") ?? ""
+        #expect(shown.hasSuffix("… (unverified key)"))
+        #expect(shown.count == GPGHelper.maxSignerNameLength + " (unverified key)".count)
+    }
+
+    private func message(_ headers: String) -> Data {
+        Data((headers + "\r\n\r\nFrom: eve@evil.test\r\nbody\r\n").utf8)
+    }
+
+    @Test
+    func `the sender is the one mailbox of the one top-level From header`() {
+        #expect(SecurityHandler.senderAddress(of: message("From: Bob <Bob@X.test>")) == "bob@x.test")
+        #expect(SecurityHandler.senderAddress(of: message("from:bob@x.test")) == "bob@x.test")
+        #expect(SecurityHandler.senderAddress(of: message("Subject: x\r\nFrom: Bob\r\n <bob@x.test>")) == "bob@x.test")
+        // The display name is not the address.
+        #expect(SecurityHandler.senderAddress(of: message(#"From: "bob@x.test" <eve@evil.test>"#)) == "eve@evil.test")
+        // Anything but exactly one mailbox in exactly one header: no sender.
+        #expect(SecurityHandler.senderAddress(of: message("From: bob@x.test\r\nFrom: eve@evil.test")) == nil)
+        #expect(SecurityHandler.senderAddress(of: message("From: bob@x.test, eve@evil.test")) == nil)
+        #expect(SecurityHandler.senderAddress(of: message("From: list: bob@x.test, eve@evil.test;")) == nil)
+        #expect(SecurityHandler.senderAddress(of: message("From: Bob")) == nil)
+        #expect(SecurityHandler
+            .senderAddress(of: message("Subject: no sender")) == nil) // the body's From is not a header
+        // Apple's parser, as Mail reads From: comments and encoded words are not the address.
+        #expect(SecurityHandler.senderAddress(of: message("From: bob@x.test (eve@evil.test)")) == "bob@x.test")
+        #expect(SecurityHandler.senderAddress(of: message("From: =?utf-8?Q?=3Cbob@x.test=3E?= <eve@evil.test>"))
+            == "eve@evil.test")
+        #expect(SecurityHandler.senderAddress(of: message("From: A <bob@x.test> <eve@evil.test>")) == nil)
+        #expect(SecurityHandler.senderAddress(of: message(#"From: "unbalanced <bob@x.test>"#)) == nil)
+        // Only LF ends a line: a U+2028 must not hide a second mailbox.
+        #expect(SecurityHandler
+            .senderAddress(of: message("From: Eve <eve@evil.test>\u{2028}, Bob <bob@x.test>")) == nil)
+        #expect(SecurityHandler.senderAddress(of: Data("From: Bob <bob@x.test>\n\nbody\n".utf8)) == "bob@x.test")
+    }
+
+    private func key(_ uids: [(String, String)]) -> GPGKeyInfo {
+        var key = GPGKeyInfo(fingerprint: "F", userIDs: uids.map(\.0), capabilities: "scESC")
+        key.userIDValidity = uids.map(\.1)
+        return key
+    }
+
+    @Test
+    func `the signing key must vouch for the sender address`() {
+        let bob = key([("Bob <bob@x.test>", "f"), ("Bob <bob@work.test>", "f")])
+        #expect(SecurityHandler.senderWarning(from: "bob@work.test", key: bob, labelVerified: true) == nil)
+        #expect(SecurityHandler.senderWarning(from: "eve@evil.test", key: bob, labelVerified: true)?
+            .contains("does not include the sender address eve@evil.test") == true)
+        #expect(SecurityHandler.senderWarning(from: nil, key: bob, labelVerified: true) != nil)
+        // Eve's certified key with Bob's address added by Eve herself.
+        let eve = key([("Eve <eve@evil.test>", "f"), ("Bob <bob@x.test>", "-")])
+        #expect(SecurityHandler.senderWarning(from: "bob@x.test", key: eve, labelVerified: true)?
+            .contains("nobody certified it") == true)
+        // An uncertified key already carries "(unverified key)": its own address needs no banner.
+        let stranger = key([("Bob <bob@x.test>", "-")])
+        #expect(SecurityHandler.senderWarning(from: "bob@x.test", key: stranger, labelVerified: false) == nil)
+        #expect(SecurityHandler.senderWarning(from: "eve@evil.test", key: stranger, labelVerified: false) != nil)
+        // Expired, marginal or never-certified user IDs are not certified.
+        for code in ["e", "m", "q", "n"] {
+            let mixed = key([("Eve <eve@evil.test>", "u"), ("Bob <bob@x.test>", code)])
+            #expect(
+                SecurityHandler.senderWarning(from: "bob@x.test", key: mixed, labelVerified: true) != nil,
+                "\(code)",
+            )
+        }
+        // A revoked user ID does not count.
+        let revoked = key([("Bob <bob@x.test>", "f"), ("Bob <bob@old.test>", "r")])
+        #expect(SecurityHandler.senderWarning(from: "bob@old.test", key: revoked, labelVerified: true) != nil)
     }
 
     @Test

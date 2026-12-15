@@ -23,6 +23,14 @@ process: [BUILDING.md → Each release](BUILDING.md#each-release).
 - **Encrypted mail with an invalid signature gets a warning.** A signature
   that was altered or comes from an unknown, expired or revoked key now shows
   the same banner as on signed-only mail, instead of just "Encrypted".
+- **A warning when the signer's key does not include the sender's
+  address.** Mail showed "Signed (Eve …)" on a message from Bob without
+  comment. Alp now adds a banner when the signing key has no user ID with the
+  From address, or has it only uncertified while the shown name is certified.
+- **"(unverified key)" now follows the user ID shown**, not the key as a
+  whole: a certified key with a name its owner added later no longer shows
+  that name as verified. Signer names lose invisible and direction-changing
+  characters and are cut at 64 characters.
 - The update check now rejects an update feed without an expiry date.
 
 ## 0.9.5

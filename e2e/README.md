@@ -51,7 +51,7 @@ run on GitHub-hosted runners: they cannot host macOS VMs.
 | R3  | read | unsigned mail from a key whose user ID contains gpg status text is not shown as signed (signature-forgery regression)    |
 | R4  | read | encrypted + signed mail decrypts and shows Bob's signature                                                               |
 | R5  | read | plain mail claims no signature                                                                                           |
-| R6  | read | From: Bob but signed by Eve is not shown as signed by Bob                                                                |
+| R6  | read | From: Bob but signed by Eve is not shown as signed by Bob, and a banner says Eve's key lacks the sender address          |
 | R7  | read | unknown, expired or revoked signing key: not shown as signed                                                             |
 | R8  | read | encrypted but unsigned: shown as encrypted only                                                                          |
 | R9  | read | a signed part inside multipart/mixed does not sign the message                                                           |
@@ -94,7 +94,7 @@ run on GitHub-hosted runners: they cannot host macOS VMs.
 The run clones `alp-e2e-26-golden2` (override with `ALP_E2E_GOLDEN`). To build it:
 
 1. `tart clone ghcr.io/cirruslabs/macos-tahoe-vanilla:<26.x> alp-e2e-26` and
-   `tart run alp-e2e-26`. User and password are `admin`/`admin`.
+   `tart run --no-audio alp-e2e-26`. User and password are `admin`/`admin`.
 2. Create an SSH key for the VM (`ssh-keygen -t ed25519 -f ~/.config/alp-e2e/id_ed25519`)
    and append the public half to the VM's `~/.ssh/authorized_keys`.
 3. In the VM: install Homebrew and `brew install gnupg`; put the

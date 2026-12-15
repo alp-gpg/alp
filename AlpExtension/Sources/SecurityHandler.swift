@@ -229,6 +229,7 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
                 // message — its post-send indexer reads sender/subject out of
                 // them and aborts on nil (-[__NSSetM addObject:]) if the
                 // envelope is missing. Re-attach the original envelope.
+                let senderBanner = await senderBanner(data, signer: signer, signerName: signerName)
                 return MEDecodedMessage(
                     data: OutgoingMIMEParser.mergingEnvelope(of: data, withEntity: plain),
                     securityInformation: MEMessageSecurityInformation(
@@ -237,16 +238,18 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
                         encryptionError: nil,
                     ),
                     context: nil,
-                    banner: signatureInvalid ? invalidSignatureBanner : nil,
+                    banner: signatureInvalid ? invalidSignatureBanner : senderBanner,
                 )
 
             case let .inlineSigned(body):
                 let (valid, signer, signerName) = try await GPGXPCClient.shared.verify(body)
-                return verifiedMessage(data, valid: valid, signer: signer, signerName: signerName)
+                let banner = valid ? await senderBanner(data, signer: signer, signerName: signerName) : nil
+                return verifiedMessage(data, valid: valid, signer: signer, signerName: signerName, banner: banner)
 
             case let .mimeSignature(body, sig):
                 let (valid, signer, signerName) = try await GPGXPCClient.shared.verify(body, signature: sig)
-                return verifiedMessage(data, valid: valid, signer: signer, signerName: signerName)
+                let banner = valid ? await senderBanner(data, signer: signer, signerName: signerName) : nil
+                return verifiedMessage(data, valid: valid, signer: signer, signerName: signerName, banner: banner)
             }
         } catch {
             log.error("Decrypt failed")
@@ -486,16 +489,110 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
     // MARK: – Helpers
 
     /// A verified (not encrypted) message. An invalid signature also gets a
-    /// banner: without a signer, Mail would show it like unsigned mail.
+    /// banner: without a signer, Mail would show it like unsigned mail. A valid
+    /// one shows `banner` (the sender check's), if any.
     nonisolated static func verifiedMessage(
-        _ data: Data, valid: Bool, signer: String?, signerName: String?,
+        _ data: Data, valid: Bool, signer: String?, signerName: String?, banner: MEDecodedMessageBanner? = nil,
     ) -> MEDecodedMessage {
         MEDecodedMessage(
             data: data,
             securityInformation: verifiedSecurityInformation(valid: valid, signer: signer, signerName: signerName),
             context: nil,
-            banner: valid ? nil : invalidSignatureBanner,
+            banner: valid ? banner : invalidSignatureBanner,
         )
+    }
+
+    /// Mail does not compare the signer with From itself. For a valid
+    /// signature, looks up the signing key and warns when it does not vouch for
+    /// the sender address. No banner when the lookup fails (an older helper).
+    private nonisolated static func senderBanner(
+        _ message: Data, signer: String?, signerName: String?,
+    ) async -> MEDecodedMessageBanner? {
+        guard let signer, let key = try? await GPGXPCClient.shared.signerKey(fingerprint: signer) else { return nil }
+        let labelVerified = !(signerName ?? "").hasSuffix(" (unverified key)")
+        return senderWarning(from: senderAddress(of: message), key: key, labelVerified: labelVerified).map {
+            MEDecodedMessageBanner(title: $0, primaryActionTitle: "", dismissable: true)
+        }
+    }
+
+    /// Why the signing key does not vouch for `from`, or nil when it does. The
+    /// address must be on a live user ID of the key; and when the label shows
+    /// a certified name, that user ID must be certified too (anyone can add
+    /// Bob's address to a key someone certified for another name). When the
+    /// label is already marked unverified, the mark says enough.
+    nonisolated static func senderWarning(from: String?, key: GPGKeyInfo, labelVerified: Bool) -> String? {
+        guard let from else {
+            return "This message does not name one sender address, so Alp cannot match it to the signature."
+        }
+        let shown = displaySafe(from)
+        let validities = key.uidValidity(forEmail: from)
+        if validities.isEmpty {
+            return "The signing key does not include the sender address \(shown). The message may come from "
+                + "someone else, or through a mailing list or alias."
+        }
+        if labelVerified, !validities.contains(where: { ["f", "u"].contains($0) }) {
+            return "The sender address \(shown) is on the signing key, but nobody certified it. "
+                + "The message may come from someone else."
+        }
+        return nil
+    }
+
+    /// The lowercased address of the message's single top-level From header,
+    /// or nil when there is not exactly one, or it holds more than one mailbox
+    /// (a list or a group) or none.
+    nonisolated static func senderAddress(of message: Data) -> String? {
+        guard let (headerEnd, _) = OutgoingMIMEParser.findHeaderBoundary(in: message) else { return nil }
+        let block = message.prefix(headerEnd)
+        let text = String(data: block, encoding: .utf8) ?? String(data: block, encoding: .isoLatin1) ?? ""
+        // Lines end only at LF (as for Mail, which reads bytes): Swift's
+        // isNewline would also split at U+2028 and hide a second mailbox.
+        var headers: [String] = []
+        for rawLine in text.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = rawLine.last == "\r" ? rawLine.dropLast() : rawLine
+            if let first = line.first, first == " " || first == "\t", !headers.isEmpty {
+                headers[headers.count - 1] += String(String.UnicodeScalarView(line))
+            } else {
+                headers.append(String(String.UnicodeScalarView(line)))
+            }
+        }
+        let froms = headers.compactMap { header -> Substring? in
+            guard let colon = header.firstIndex(of: ":"),
+                  header[..<colon].trimmingCharacters(in: .whitespaces).lowercased() == "from" else { return nil }
+            return header[header.index(after: colon)...]
+        }
+        guard froms.count == 1, let value = froms.first, !hasSeparator(value),
+              let address = MEEmailAddress(rawString: String(value)).addressString?.lowercased(),
+              address.contains("@") else { return nil }
+        return address
+    }
+
+    /// A "," or ";" outside quotes, comments and angle brackets: several
+    /// mailboxes or a group.
+    private nonisolated static func hasSeparator(_ value: Substring) -> Bool {
+        var quoted = false, escaped = false, comment = 0, angle = 0
+        for char in value {
+            if escaped { escaped = false; continue }
+            switch char {
+            case "\\": escaped = true
+            case "\"" where comment == 0: quoted.toggle()
+            case "(" where !quoted: comment += 1
+            case ")" where !quoted && comment > 0: comment -= 1
+            case "<" where !quoted && comment == 0: angle += 1
+            case ">" where !quoted && comment == 0 && angle > 0: angle -= 1
+            case ",", ";": if !quoted, comment == 0, angle == 0 { return true }
+            default: break
+            }
+        }
+        return false
+    }
+
+    /// Text from a message, as a banner may show it: no control or format
+    /// characters (a bidi override could reorder the line), at most 80.
+    private nonisolated static func displaySafe(_ text: String) -> String {
+        let clean = String(String.UnicodeScalarView(text.unicodeScalars.filter {
+            ![.control, .format].contains($0.properties.generalCategory)
+        }))
+        return clean.count > 80 ? clean.prefix(79) + "…" : clean
     }
 
     /// Without a signer Mail would show such a message like unsigned mail.

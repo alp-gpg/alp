@@ -17,6 +17,14 @@ final class GPGXPCClient: @unchecked Sendable {
         interface: GPGMailHelperProtocol.self,
     )
 
+    /// For `signerKey` alone: a helper that predates it (still running until
+    /// Alp is opened after an update) drops the connection the call arrives
+    /// on, and that must not take decrypts and verifies in flight with it.
+    private let sideConn = HelperConnection(
+        machService: BuildConfig.extensionMachService,
+        interface: GPGMailHelperProtocol.self,
+    )
+
     private init() {}
 
     /// Forwards to the shared connection. See `HelperConnection.call`.
@@ -25,6 +33,13 @@ final class GPGXPCClient: @unchecked Sendable {
         _ body: @Sendable (any GPGMailHelperProtocol, @escaping @Sendable (Result<T, any Error>) -> Void) -> Void,
     ) async throws -> T {
         try await conn.call(timeout: timeout, body)
+    }
+
+    private func sideCall<T: Sendable>(
+        _ body: @Sendable (any GPGMailHelperProtocol, @escaping @Sendable (Result<T, any Error>) -> Void) -> Void,
+    ) async throws -> T {
+        // Short: an older helper must not hold up the message for the full call timeout.
+        try await sideConn.call(timeout: 5, body)
     }
 
     // MARK: – Async wrappers
@@ -146,6 +161,18 @@ final class GPGXPCClient: @unchecked Sendable {
                     }
                 } else {
                     resume(.failure(GPGError.xpcUnavailable))
+                }
+            }
+        }
+    }
+
+    func signerKey(fingerprint: String) async throws -> GPGKeyInfo? {
+        try await sideCall { proxy, resume in
+            proxy.signerKey(fingerprint: fingerprint) { data, error in
+                if let error {
+                    resume(.failure(error))
+                } else {
+                    resume(Result { try data.map { try JSONDecoder().decode(GPGKeyInfo.self, from: $0) } })
                 }
             }
         }

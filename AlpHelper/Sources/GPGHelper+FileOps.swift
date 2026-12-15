@@ -92,15 +92,22 @@ extension GPGHelper {
         return (verdict.isValid, verdict.fingerprint, verdict.displayName, trust)
     }
 
-    /// The signer's name as Mail and Services show it. A key of less than
-    /// full validity is marked: anyone can make a key with Bob's user ID,
-    /// so an uncertified one must not look like Bob's.
-    static func shownSignerName(_ name: String?, _ statusText: String) -> String? {
+    /// In Unicode scalars, so stacked combining marks count too.
+    static let maxSignerNameLength = 64
+
+    /// The signer's name as Mail and Services show it: without control and
+    /// format characters (a bidi override could reorder the line), at most
+    /// `maxSignerNameLength` characters, and marked unless this user ID itself
+    /// is fully or ultimately valid. Anyone can make a key with Bob's user ID,
+    /// or add it to a key someone certified for another name: an uncertified
+    /// one must not look like Bob's.
+    static func shownSignerName(_ name: String?, uidValidity: String?) -> String? {
         guard let name else { return nil }
-        switch parseTrustLevel(from: statusText) {
-        case "ultimate", "fully": return name
-        default: return name + " (unverified key)"
-        }
+        let clean = name.unicodeScalars.filter { ![.control, .format].contains($0.properties.generalCategory) }
+        let shown = clean.count > maxSignerNameLength
+            ? String(String.UnicodeScalarView(clean.prefix(maxSignerNameLength - 1))) + "…"
+            : String(String.UnicodeScalarView(clean))
+        return ["f", "u"].contains(uidValidity) ? shown : shown + " (unverified key)"
     }
 
     /// Map gpg's `TRUST_*` status line to a lowercase label. Returns nil

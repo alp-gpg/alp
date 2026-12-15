@@ -234,11 +234,42 @@ struct StatusSpoofingGPGTests {
     }
 
     @Test
+    func `a user ID the key's owner added without certification is marked, the certified one is not`() async throws {
+        let me = try mintKey(uid: "Me", email: uniqueEmail("me"))
+        let eveEmail = uniqueEmail("eve"), bobEmail = uniqueEmail("bob")
+        let eve = try mintKey(uid: "Eve", email: eveEmail)
+        // Eve's key is valid only through my certification of her own user ID.
+        let trust = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("\(eve):2:\n".utf8).write(to: trust)
+        defer { try? FileManager.default.removeItem(at: trust) }
+        _ = try gpgCLI(["--batch", "--import-ownertrust", trust.path])
+        _ = try gpgCLI(["--batch", "--yes", "-u", me, "--quick-lsign-key", eve, "Eve <\(eveEmail)>"])
+        _ = try gpgCLI(["--batch", "--passphrase", "", "--quick-add-uid", eve, "Bob <\(bobEmail)>"])
+        let helper = GPGHelper()
+        #expect(await helper.signerLabel("Eve <\(eveEmail)>", eve) == "Eve <\(eveEmail)>")
+        #expect(await helper.signerLabel("Bob <\(bobEmail)>", eve) == "Bob <\(bobEmail)> (unverified key)")
+        // Anything the listing does not confirm stays marked.
+        #expect(await helper.signerLabel("Me <x@y>", me) == "Me <x@y> (unverified key)")
+        #expect(await helper.signerLabel("Eve <\(eveEmail)>", nil) == "Eve <\(eveEmail)> (unverified key)")
+    }
+
+    @Test
+    func `signerKey lists the key by fingerprint and refuses anything else`() async throws {
+        let email = uniqueEmail("signer")
+        let fpr = try mintKey(uid: "Signer", email: email)
+        let helper = GPGHelper()
+        let key = try #require(try await helper._signerKey(fpr))
+        #expect(key.emails == [email])
+        await #expect(throws: GPGError.self) { _ = try await helper._signerKey(email) }
+        await #expect(throws: GPGError.self) { _ = try await helper._signerKey(String(fpr.suffix(16))) }
+    }
+
+    @Test
     func `a file signed by an unknown key decrypts and reports the signature as invalid`() async throws {
         let recipient = try mintKey(uid: "Recipient", email: uniqueEmail("rcpt"))
         let stranger = try mintKey(uid: "Stranger", email: uniqueEmail("stranger"))
         let helper = GPGHelper()
-        let cipher = try await helper._encrypt(Data("file from a stranger".utf8), [recipient], stranger)
+        let cipher = try await helper._encrypt(Data("file from a stranger".utf8), [recipient, stranger], stranger)
         try await helper._deleteSecretKey(stranger)
         try await helper._deletePublicKey(stranger)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

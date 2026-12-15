@@ -301,6 +301,10 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
     var verifyRunning = 0
     var verifyWaiters: [CheckedContinuation<Void, Never>] = []
     static let maxConcurrentVerifies = 4
+    /// shortcut: a key certified in the last 30 s may still show its old mark;
+    /// clear this on key changes if that ever matters.
+    var signerKeys: [String: (at: Date, key: GPGKeyInfo?)] = [:]
+    static let signerKeyTTL: TimeInterval = 30
     static let cancelQuietPeriod: TimeInterval = 30 // GPGError.cancelled names this value
 
     /// Returns (signature, micalgHashName). micalg is derived from the SIG_CREATED
@@ -1292,10 +1296,10 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         // A decrypted-but-signed message whose signature is from a revoked or
         // expired key must not present that signer as authenticated.
         let verdict = signatureVerdict(from: stderrText)
-        return (
+        return await (
             stdout,
             verdict.isValid ? verdict.fingerprint : nil,
-            verdict.isValid ? Self.shownSignerName(verdict.displayName, stderrText) : nil,
+            verdict.isValid ? signerLabel(verdict.displayName, verdict.fingerprint) : nil,
             !verdict.isValid && Self.carriesSignature(stderrText),
         )
     }
@@ -1399,6 +1403,18 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
                 let keys = try await self._listSecretKeys()
                 let encoded = try keys.map { try JSONEncoder().encode($0) }
                 reply(encoded, nil)
+            } catch let e as GPGError {
+                reply(nil, e.asNSError)
+            } catch {
+                reply(nil, error as NSError)
+            }
+        }
+    }
+
+    nonisolated func signerKey(fingerprint: String, reply: @escaping @Sendable (Data?, NSError?) -> Void) {
+        Task {
+            do {
+                try await reply(self._signerKey(fingerprint).map { try JSONEncoder().encode($0) }, nil)
             } catch let e as GPGError {
                 reply(nil, e.asNSError)
             } catch {

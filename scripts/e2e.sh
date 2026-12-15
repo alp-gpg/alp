@@ -59,7 +59,7 @@ trap cleanup EXIT
 echo "==> Booting $RUN from $GOLDEN"
 tart clone "$GOLDEN" "$RUN"
 GRAPHICS=--no-graphics; [[ -n "${ALP_E2E_GRAPHICS:-}" ]] && GRAPHICS=
-tart run "$RUN" $GRAPHICS --dir="e2e:$STAGE" >/dev/null 2>&1 &
+tart run "$RUN" $GRAPHICS --no-audio --dir="e2e:$STAGE" >/dev/null 2>&1 &
 IP=$(tart ip "$RUN" --wait 120)
 # Keepalives: a guest that stops answering must fail the step, not hang the run.
 vm() { ssh -i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
@@ -228,6 +228,7 @@ echo "==> Read path"
 out=$(receive signed "E2E R1 signed by Bob")
 expect "R1 shows Bob's signature" "$out" "Signed (Bob Test <bob@alp.test>"
 expect "R1 Bob's uncertified key is marked unverified" "$out" "<bob@alp.test> (unverified key)"
+refuse "R1 Bob's key carries his address: no sender warning" "$out" "sender address"
 alive R1
 # A "not signed" verdict also appears when the extension never decoded the
 # message, so negative checks count only once R1 proved decoding works.
@@ -247,6 +248,7 @@ alive R3
 out=$(receive encrypted "E2E R4 encrypted+signed")
 expect "R4 decrypted" "$out" "This is an encrypted test message."
 expect "R4 signed by Bob" "$out" "Bob Test <bob@alp.test>"
+refuse "R4 no sender warning (encrypted path)" "$out" "sender address"
 alive R4
 # Mail's Encrypt toggle keeps its last state, so a reply can start unencrypted:
 # Alp must refuse to send it in plaintext (Mail offers Cancel / Send Anyway).
@@ -277,9 +279,11 @@ out=$(receive self-signed "E2E R14 signed by Alice herself")
 expect "R14 Alice's own key shows as signed" "$out" "Signed (Alice Test <alice@alp.test>)"
 refuse "R14 an ultimately valid key is not marked unverified" "$out" "unverified"
 refuse "R14 no warning banner on a valid signature" "$out" "signature on this message is not valid"
+refuse "R14 no sender warning" "$out" "sender address"
 alive R14
 out=$(receive mismatch "E2E R6 From Bob, signed by Eve")
 refuse_decoded "R6 Eve's signature is not shown as Bob's" "$out" "Signed (Bob"
+expect "R6 a banner says Eve's key lacks the sender address" "$out" "does not include the sender address bob@alp.test"
 alive R6
 for k in unknown-key expired-key revoked-key; do
     out=$(receive $k "E2E R7 $k")
@@ -329,6 +333,7 @@ alive R12
 out=$(receive inline-encrypted "E2E R13 inline encrypted")
 expect "R13 decrypted" "$out" "This is an inline test message from Bob."
 expect "R13 signed by Bob" "$out" "Signed (Bob Test <bob@alp.test>"
+refuse "R13 no sender warning (encrypted path)" "$out" "sender address"
 expect "R13 encrypted" "$out" "Encrypted"
 alive R13
 out=$(vm "osascript ~/e2e/reply.applescript 'E2E R13 inline encrypted' marker-s11-secret

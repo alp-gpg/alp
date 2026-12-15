@@ -55,6 +55,12 @@ import Foundation
         email: String,
         reply: @escaping @Sendable (Bool, String?, NSError?) -> Void,
     )
+
+    /// The key with this fingerprint, to compare its user IDs with a message's
+    /// From. reply: JSON-encoded GPGKeyInfo (nil when absent) or error.
+    /// Newer than the other methods: call it on its own connection, so a
+    /// helper that predates it cannot break other calls.
+    func signerKey(fingerprint: String, reply: @escaping @Sendable (Data?, NSError?) -> Void)
 }
 
 /// The full helper API, exported to the main app only (see `GPGMailHelperProtocol`

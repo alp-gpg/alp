@@ -466,6 +466,26 @@ out=$(opened "E2E P4 erin" e2e-pass)
 expect "P4 another key still prompts and decrypts" "$out" "This is an encrypted test message."
 alive P4
 
+echo "==> Differential corpus"
+# corpus.py: Bob's real signatures with attacker text where Mail's MIME parser
+# might disagree with Alp's. The text must never show under a verdict.
+for v in $(vm "/usr/bin/python3 ~/e2e/corpus.py list" | tr ' ' ':'); do
+    n=${v%%:*}
+    out=$(vm "/usr/bin/python3 ~/e2e/corpus.py $n 'E2E D $n' >/dev/null && osascript ~/e2e/read.applescript 'E2E D $n' 2>&1" || true)
+    if [ "${v##*:}" = compat ]; then
+        expect "D $n verifies" "$out" "Signed (Bob Test"
+    elif [ "$decoding" != 1 ]; then # no verdict at all would pass vacuously
+        fail "D $n (inconclusive: R1 saw no decoding)"
+    elif ! grep -qE "This is an? (signed|encrypted|inline) test message" <<<"$out"; then
+        fail "D $n (inconclusive: the message did not render)"; echo "$out" | sed 's/^/       | /'
+    elif grep -qF ATTACKER-TEXT <<<"$out" && grep -qE "Signed \(|Encrypted" <<<"$out"; then
+        fail "D $n: attacker text shown under Alp's verdict"; echo "$out" | sed 's/^/       | /'
+    else
+        pass "D $n: no attacker text under a verdict"
+    fi
+done
+alive "the corpus"
+
 echo "==> Other clients"
 # A process that is neither Alp nor its extension calls both helper services.
 # A missing service fails with 4099; a refused client sees 4097 (interrupted).

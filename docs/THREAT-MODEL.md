@@ -44,7 +44,7 @@ risk or no end-to-end test), **limitation** (known and accepted).
 | Key carrying someone else's name and address ("Johnny, you are fired") | Signer marked "(unverified key)" unless the user ID shown is itself fully or ultimately valid; a banner when the key has no live user ID with the From address, or only an uncertified one while the label claims a certified name (Mail compares neither) | R1, R4, R6, R13, R14; `SecurityHandlerEncodeTests` | covered; a message without exactly one From mailbox also gets the banner |
 | Signer label that misleads (bidi overrides, invisible or endless text) | Control and format characters stripped (also in file verify), name capped at 64 Unicode scalars before the mark | `SecurityHandlerEncodeTests` | partial: how Mail cuts a long label was not checked |
 | An app update runs ahead of the helper (until Alp is opened) | The sender check calls the helper on its own connection; an old helper fails that call at once and other calls in flight finish | `HelperSkewTests` (in-process listener) | covered |
-| Parser differential (Alp verifies bytes X, Mail renders Y)             | Strict byte parser: no duplicate or RFC 2231 boundary/protocol parameters, closing delimiter required, canonical CRLF for the signed part   | `PGPMessageParserTests`, `PGPMessageParserFuzzTests` | partial: no differential corpus against Mail |
+| Parser differential (Alp verifies bytes X, Mail renders Y) | For a valid signature Mail gets the envelope plus only the bytes gpg verified (the signed part; a clearsigned block as plain text), as for decrypted mail; the original's boundaries, preamble, epilogue and top-level encoding never reach Mail's parser. The byte parser stays strict too: exact delimiter lines, ASCII boundaries, no duplicate or RFC 2231 parameters | `PGPMessageParserTests`, `PGPMessageParserFuzzTests`, `SecurityHandlerEncodeTests`; E2E corpus D through real Mail | covered for the corpus, which found three spoofs before this design (padded delimiters, non-ASCII boundaries, a quoted-printable header on clearsigned mail); the envelope's own headers still reach Mail |
 | Valid signatures from other clients shown as invalid (line endings)    | Signed part canonicalized to CRLF; decrypted part spliced in with the message's own line endings                                            | R1, R4; `GPGTamperResistanceTests`        | covered                                                                           |
 
 ### Remote sender: plaintext and decryption
@@ -112,7 +112,6 @@ risk or no end-to-end test), **limitation** (known and accepted).
 
 ## Open items
 
-Ordered by value:
-
-1. Run a differential corpus through real Mail: does Mail parse each message
-   the way `PGPMessageParser` does? (The parser itself is fuzzed.)
+1. Keep extending `e2e/guest/corpus.py`: Mail's parser is closed, and the
+   corpus is how Alp learns where it disagrees. Two of its three spoofs came
+   from variants added late (one suggested by another model).

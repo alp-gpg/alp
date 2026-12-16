@@ -62,6 +62,7 @@ run on GitHub-hosted runners: they cannot host macOS VMs.
 | R14 | read | mail signed with Alice's own key is not marked "unverified" and gets no banner                                           |
 | R15 | read | EFAIL direct exfiltration (attacker HTML around an encrypted part, MIME and inline): nothing decrypted, nothing leaked   |
 | R16 | read | encrypted mail signed by an unknown or revoked key decrypts, is not shown as signed, and gets a warning banner (gpg exits 2 on the unknown key, which made the whole message fail) |
+| D   | read | `corpus.py`: Bob's real signatures with attacker text where Mail's MIME parser might disagree with Alp's; never under a verdict|
 | H1  | xpc  | a process that is neither Alp nor its extension calls both helper services: refused by the code-signing requirement     |
 
 ## When a run fails

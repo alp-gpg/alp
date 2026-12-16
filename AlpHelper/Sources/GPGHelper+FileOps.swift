@@ -187,7 +187,7 @@ extension GPGHelper {
             "--encrypt",
         ]
         if let signer {
-            args += ["--sign", "--local-user", signer]
+            args += ["--sign", "--local-user", signer] + Self.signDigest
         }
         for fp in recipients {
             args += ["--recipient", fp]

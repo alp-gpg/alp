@@ -5,6 +5,11 @@ process: [BUILDING.md → Each release](BUILDING.md#each-release).
 
 ## Unreleased
 
+- **Fixed: one old recipient key could make Alp sign with SHA-1.** When
+  signing an encrypted message, gpg picked the digest from the recipients'
+  preferences, so a single key listing only SHA-1 made the whole message
+  SHA-1 signed, which current OpenPGP (RFC 9580) forbids. Alp now always
+  signs encrypted mail and files with SHA-512.
 - **Fixed: attacker text could appear under "Signed".** Alp verified the
   signed part, then handed Mail the whole original message to display. Where
   Mail's parser read it differently, it showed text nobody signed under

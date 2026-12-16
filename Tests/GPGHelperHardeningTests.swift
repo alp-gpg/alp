@@ -22,9 +22,10 @@ private func gpgCLI(_ arguments: [String]) throws -> String {
 }
 
 /// Mints a passphrase-less key with the given UID and returns its fingerprint.
-private func mintKey(uid: String, email: String) throws -> String {
+private func mintKey(uid: String, email: String, preferences: [String] = []) throws -> String {
     let status = try gpgCLI([
         "--batch", "--yes", "--passphrase", "", "--status-fd", "1",
+    ] + preferences + [
         "--quick-gen-key", "\(uid) <\(email)>", "default", "default", "never",
     ])
     return try #require(
@@ -454,6 +455,29 @@ struct RecipientLookupTests {
         // The hidden recipient can still read it.
         let (plain, _, _, _) = try await helper._decrypt(cipher)
         #expect(plain == Data("bcc".utf8))
+    }
+
+    @Test
+    func `a recipient preferring SHA-1 does not make Alp sign with it`() async throws {
+        let old = try mintKey(uid: "Old", email: uniqueEmail("old"),
+                              preferences: ["--default-preference-list", "3DES SHA1 Uncompressed"])
+        let signer = try mintKey(uid: "Signer", email: uniqueEmail("sig"))
+        let helper = GPGHelper()
+        let digests: (Data) async throws -> [String] = { cipher in
+            let packets = try await helper.runGPGRaw(["--list-packets"], input: cipher).stdout
+            let text = String(bytes: packets, encoding: .utf8) ?? ""
+            return text.components(separatedBy: "\n").filter { $0.contains("digest algo ") }
+        }
+        // Without the flag gpg follows the recipient (digest algo 2 is SHA-1).
+        let plain = try await helper.runGPGRaw(["--batch", "--trust-model", "always", "--armor", "--encrypt",
+                                                "--sign", "--local-user", signer, "--recipient", old],
+                                               input: Data("x".utf8)).stdout
+        #expect(try await digests(plain).contains { $0.contains("digest algo 2,") })
+
+        let cipher = try await helper._encrypt(Data("x".utf8), [old, signer], signer)
+        let lines = try await digests(cipher)
+        #expect(lines.count == 1)
+        #expect(lines.allSatisfy { $0.contains("digest algo 10,") }) // SHA-512
     }
 
     @Test

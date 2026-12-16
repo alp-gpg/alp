@@ -254,6 +254,12 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
 
     // MARK: – Protocol implementations (async internals)
 
+    /// Signing while encrypting, gpg takes the digest from the recipients'
+    /// preferences: one key listing only SHA-1 made the whole message SHA-1
+    /// signed (RFC 9580 §9.5: MUST NOT). SHA-512 is what gpg picks for current
+    /// keys anyway, and unlike SHA-256 it also fits P-384 and P-521 signing keys.
+    static let signDigest = ["--digest-algo", "SHA512"]
+
     func _encrypt(
         _ data: Data,
         _ recipients: [String],
@@ -274,7 +280,7 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
             "--encrypt",
         ]
         if let signer {
-            args += ["--sign", "--local-user", signer]
+            args += ["--sign", "--local-user", signer] + Self.signDigest
         }
         for fp in recipients {
             args += ["--recipient", fp]

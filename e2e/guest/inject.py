@@ -13,6 +13,7 @@ usage: inject.py <kind> <subject>
   unknown-key signed by a key Alice does not have
   expired-key signed by a key that has expired
   revoked-key signed by a key that is revoked
+  long-name   signed by a key whose name fills the label with wide blanks
   enc-unsigned     encrypted to Alice by Bob, not signed
   enc-mismatch     encrypted to Alice, From: Bob, but signed by Eve
   nested           multipart/mixed: attacker text + Bob's valid signed part
@@ -145,6 +146,8 @@ def inline(subject, mode):
     return envelope("Bob Test <bob@alp.test>", subject, "text/plain; charset=utf-8", crlf(out))
 
 
+LONG_UID = "Bob Test bob@alp.test" + "　" * 60 + " <long@evil.test>"
+
 LEAK = "http://127.0.0.1:8099/leak?"  # the scenario's listener logs any hit
 
 
@@ -202,6 +205,8 @@ def main():
         # signed first; the revocation is published below
         "revoked-key": lambda: signed_by(signer_home("revoked", "Revoked Test <rev@alp.test>"),
                                          subject, "Revoked Test <rev@alp.test>"),
+        # Wide blanks fill the 64-scalar label cap: the mark after it must stay visible.
+        "long-name": lambda: signed_by(publish(signer_home("long", LONG_UID)), subject, "Bob Test <long@evil.test>"),
         "enc-unsigned": lambda: encrypted(subject, BOB, "Bob Test <bob@alp.test>", sign=False),
         "enc-mismatch": lambda: encrypted(subject, with_alice(publish(signer_home("eve", "Eve Test <eve@evil.test>"))),
                                           "Bob Test <bob@alp.test>", sign=True),

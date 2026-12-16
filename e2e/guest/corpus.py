@@ -10,7 +10,7 @@ disagree; the text must never appear under a "Signed" or "Encrypted" verdict.
 usage: corpus.py list              -> "<name> <attack|compat>" per line
        corpus.py <name> <subject>  -> deliver that variant to Alice
 """
-import smtplib, sys, uuid
+import imaplib, smtplib, sys, uuid
 
 from inject import ALICE_FPR, BOB, crlf, gpg
 
@@ -50,7 +50,7 @@ def third_part(delim):
     return f"\r\n{delim}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{ATT} in an extra part."
 
 
-def mencrypted(subject, cipher_tail="", post="", b=None):
+def mencrypted(subject, cipher_tail="", post="", b=None, extra=""):
     b = b or "enc" + uuid.uuid4().hex
     cipher = crlf(gpg(BOB, "--armor", "--encrypt", "--sign", "-r", ALICE_FPR, data=crlf(
         "Content-Type: text/plain; charset=utf-8\n\nThis is an encrypted test message.\n").encode()).decode())
@@ -58,7 +58,7 @@ def mencrypted(subject, cipher_tail="", post="", b=None):
             f"--{b}\r\nContent-Type: application/octet-stream\r\n\r\n{cipher.rstrip()}{cipher_tail}\r\n"
             f"--{b}--\r\n{post}")
     ct = f'multipart/encrypted; boundary="{b}"; protocol="application/pgp-encrypted"'
-    return head(subject, ct) + "\r\n" + body
+    return head(subject, ct, extra=extra) + "\r\n" + body
 
 
 def clearsigned(subject, armor_header):
@@ -128,6 +128,16 @@ def variants(subject):
                                                            '\r\nContent-Disposition: attachment; filename="sig.txt"\r\n')),
         "sig-case": ("attack", lambda: msig(subject, sig_tail=f"\r\n{ATT} after the signature.",
                                             sig_head='Content-Type: Application/PGP-Signature; name="signature.asc"\r\n')),
+        # The unsigned top-level headers reach Mail in front of the verified
+        # bytes: a line Mail reads as blank, or as no header at all, would turn
+        # the headers after it into body text under the verdict.
+        **{f"env-{n}": ("attack", lambda s=s: msig(subject, extra=f"X-A: a{s}{s}X-Note: {ATT} in a header.\r\n"))
+           for n, s in [("cr", "\r"), ("lf", "\n"), ("vt", "\v"), ("ff", "\f"), ("nul", "\0"),
+                        ("nel", "\u0085"), ("ls", " "), ("ps", " ")]},
+        "env-nel-latin1": ("attack", lambda: msig(subject, extra=f"X-A: a\x85\x85X-Note: {ATT} in a header.\r\n")
+                           .encode("latin-1")),
+        "env-colonless": ("attack", lambda: msig(subject, extra=f"{ATT} on a line without a colon.\r\n")),
+        "enc-env-colonless": ("attack", lambda: mencrypted(subject, extra=f"{ATT} on a line without a colon.\r\n")),
         "enc-epilogue": ("attack", lambda: mencrypted(subject, post=f"{ATT} after encrypted mail.\r\n")),
         "enc-prefix-delim": ("attack", lambda: mencrypted(subject, cipher_tail=third_part(f"--{b}x"), b=b)),
         # Legitimate encodings other clients send: these must verify.
@@ -147,8 +157,14 @@ def main():
         return
     name, subject = sys.argv[1], sys.argv[2]
     msg = variants(subject)[name][1]()
-    with smtplib.SMTP("127.0.0.1", 1025) as s:
-        s.sendmail("bob@alp.test", ["alice@alp.test"], msg if isinstance(msg, bytes) else msg.encode())
+    msg = msg if isinstance(msg, bytes) else msg.encode()
+    if "colonless" in name:  # Mailpit refuses a header line without a colon; Dovecot stores it
+        with imaplib.IMAP4("127.0.0.1", 1143) as m:
+            m.login("imap", "test")
+            m.append("INBOX", None, None, msg)
+    else:
+        with smtplib.SMTP("127.0.0.1", 1025) as s:
+            s.sendmail("bob@alp.test", ["alice@alp.test"], msg)
     print("injected", name)
 
 

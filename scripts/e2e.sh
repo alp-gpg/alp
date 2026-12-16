@@ -303,6 +303,16 @@ for k in enc-unknown-key enc-revoked-key; do
     expect "R16 $k: warning banner" "$out" "signature on this message is not valid"
     alive "R16 $k"
 done
+# A name of wide blanks fills the label: "(unverified key)" must stay on screen.
+out=$(receive long-name "E2E R17 long name")
+expect "R17 the label keeps the mark" "$out" "… (unverified key))"
+out=$(vm "osascript ~/e2e/label.applescript 'E2E R17 long name'" 2>&1 || true)
+if [[ "$out" =~ label_len=([0-9]+)\ visible=[0-9]+,([0-9]+) ]] && [ "${BASH_REMATCH[1]}" = "${BASH_REMATCH[2]}" ]; then
+    pass "R17 Mail shows the whole label"
+else
+    fail "R17 Mail shows the whole label ($out)"
+fi
+alive R17
 out=$(receive enc-unsigned "E2E R8 encrypted, unsigned")
 expect "R8 shown as encrypted" "$out" "Encrypted"
 refuse_decoded "R8 not shown as signed" "$out" "Signed"
@@ -497,6 +507,25 @@ expect "H1 the app service refuses another client" "$out" "app.alp.Alp.helper: e
 expect "H1 the extension service refuses another client" "$out" "app.alp.Alp.helper.ext: error 4097"
 refuse "H1 no reply reached the other client" "$out" "reply"
 expect "H1 the helper logged both refusals" "$out" "refused=2"
+
+echo "==> Update"
+# As after an update: the registered helper is from another build. Opening Alp
+# must re-register it, so the running helper is the binary on disk.
+out=$(vm 'old=$(pgrep -x AlpHelper)
+    osascript -e "tell application \"Alp\" to quit" >/dev/null 2>&1; sleep 2
+    defaults write app.alp.Alp helperRegisteredBuild 0.0.1
+    open -a /Applications/Alp.app; sleep 8
+    echo build=$(defaults read app.alp.Alp helperRegisteredBuild)
+    new=$(pgrep -x AlpHelper); [ -n "$new" ] && [ "$new" != "$old" ] && echo restarted=yes
+    [ -n "$new" ] && [ "$(codesign -dv --verbose=4 $new 2>&1 | grep CDHash=)" = \
+        "$(codesign -dv --verbose=4 /Applications/Alp.app/Contents/MacOS/AlpHelper 2>&1 | grep CDHash=)" ] && echo binary=on-disk
+    osascript -e "tell application \"Alp\" to quit" >/dev/null 2>&1' 2>&1 || true)
+expect "U1 Alp re-registers a helper from another build" "$out" "build=$E2E_VERSION"
+expect "U1 the old helper process is gone" "$out" "restarted=yes"
+expect "U1 the running helper is the binary on disk" "$out" "binary=on-disk"
+out=$(receive signed "E2E U1 after re-registration")
+expect "U1 Mail still verifies" "$out" "Signed (Bob Test"
+alive U1
 
 echo "==> Attachments"
 # Last: a failed attach panel can leave Mail unresponsive for every later step.

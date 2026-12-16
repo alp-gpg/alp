@@ -81,6 +81,10 @@ enum OutgoingMIMEParser {
         // like any other, not ride along in front of verified bytes.
         let breaks: Set<Character> = ["\r\n", "\n", "\r"]
         for line in text.split(omittingEmptySubsequences: false, whereSeparator: breaks.contains).map(String.init) {
+            // An empty line here came from a stray CR ("Subject: x\r\r\n"):
+            // re-emitted, it would end the header block early and show the
+            // headers after it as body text under the verdict.
+            if line.allSatisfy({ $0 == " " || $0 == "\t" }) { continue }
             let folded = line.first == " " || line.first == "\t"
             if folded {
                 if droppingMIMEVersion {

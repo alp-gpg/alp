@@ -155,6 +155,11 @@ struct SecurityHandlerDecodeTests {
         let merged = String(bytes: OutgoingMIMEParser.mergingEnvelope(of: hidden, withEntity: signedPart),
                             encoding: .utf8) ?? ""
         #expect(!merged.contains("text/html"))
+        // A CR before CRLF must not turn into a blank line that ends the headers early.
+        let early = Data("From: Bob <bob@x.test>\r\nSubject: s\r\r\nX-Note: unsigned\r\n\r\nx".utf8)
+        let earlyMerged = OutgoingMIMEParser.mergingEnvelope(of: early, withEntity: signedPart)
+        let headerEnd = try #require(OutgoingMIMEParser.findHeaderBoundary(in: earlyMerged)).0
+        #expect(earlyMerged.prefix(headerEnd).range(of: Data("Content-Type: text/plain".utf8)) != nil)
         #expect(merged.contains("Subject: s\r\n"))
         // 8-bit Latin-1 headers come back as they were, not double-encoded.
         let latin = Data("From: Jos".utf8) + Data([0xE9]) + Data(" <j@x.test>\r\n\r\nx".utf8)

@@ -50,7 +50,7 @@ def third_part(delim):
     return f"\r\n{delim}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{ATT} in an extra part."
 
 
-def mencrypted(subject, cipher_tail="", post="", b=None, extra=""):
+def mencrypted(subject, cipher_tail="", post="", b=None):
     b = b or "enc" + uuid.uuid4().hex
     cipher = crlf(gpg(BOB, "--armor", "--encrypt", "--sign", "-r", ALICE_FPR, data=crlf(
         "Content-Type: text/plain; charset=utf-8\n\nThis is an encrypted test message.\n").encode()).decode())
@@ -58,7 +58,7 @@ def mencrypted(subject, cipher_tail="", post="", b=None, extra=""):
             f"--{b}\r\nContent-Type: application/octet-stream\r\n\r\n{cipher.rstrip()}{cipher_tail}\r\n"
             f"--{b}--\r\n{post}")
     ct = f'multipart/encrypted; boundary="{b}"; protocol="application/pgp-encrypted"'
-    return head(subject, ct, extra=extra) + "\r\n" + body
+    return head(subject, ct) + "\r\n" + body
 
 
 def clearsigned(subject, armor_header):
@@ -136,8 +136,8 @@ def variants(subject):
                         ("nel", "\u0085"), ("ls", " "), ("ps", " ")]},
         "env-nel-latin1": ("attack", lambda: msig(subject, extra=f"X-A: a\x85\x85X-Note: {ATT} in a header.\r\n")
                            .encode("latin-1")),
+        # Alp refuses such a header block outright (no verdict, nothing decrypted).
         "env-colonless": ("attack", lambda: msig(subject, extra=f"{ATT} on a line without a colon.\r\n")),
-        "enc-env-colonless": ("attack", lambda: mencrypted(subject, extra=f"{ATT} on a line without a colon.\r\n")),
         "enc-epilogue": ("attack", lambda: mencrypted(subject, post=f"{ATT} after encrypted mail.\r\n")),
         "enc-prefix-delim": ("attack", lambda: mencrypted(subject, cipher_tail=third_part(f"--{b}x"), b=b)),
         # Legitimate encodings other clients send: these must verify.

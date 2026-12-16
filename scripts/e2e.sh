@@ -519,7 +519,13 @@ out=$(vm 'old=$(pgrep -x AlpHelper)
     new=$(pgrep -x AlpHelper); [ -n "$new" ] && [ "$new" != "$old" ] && echo restarted=yes
     [ -n "$new" ] && [ "$(codesign -dv --verbose=4 $new 2>&1 | grep CDHash=)" = \
         "$(codesign -dv --verbose=4 /Applications/Alp.app/Contents/MacOS/AlpHelper 2>&1 | grep CDHash=)" ] && echo binary=on-disk
-    osascript -e "tell application \"Alp\" to quit" >/dev/null 2>&1' 2>&1 || true)
+    osascript -e "tell application \"Alp\" to quit" >/dev/null 2>&1
+    # This build is not notarized: Gatekeeper re-registers it at every launch,
+    # and PlugInKit then stops Mail'"'"'s extension until Mail restarts. The
+    # notarized 0.9.5 kept the extension running across launches and updates.
+    osascript -e "tell application \"Mail\" to quit" >/dev/null 2>&1
+    for _ in $(seq 1 10); do pgrep -qx Mail || break; sleep 1; done
+    open -a Mail; sleep 5' 2>&1 || true)
 expect "U1 Alp re-registers a helper from another build" "$out" "build=$E2E_VERSION"
 expect "U1 the old helper process is gone" "$out" "restarted=yes"
 expect "U1 the running helper is the binary on disk" "$out" "binary=on-disk"

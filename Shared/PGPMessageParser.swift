@@ -213,7 +213,10 @@ private struct Entity {
     /// lines of THIS entity. Preamble and epilogue are ignored; a missing
     /// closing delimiter yields nil.
     func parts(in bytes: [UInt8]) -> [Range<Int>]? {
-        guard let boundary = params["boundary"], !boundary.isEmpty else { return nil }
+        // Printable ASCII only (RFC 2046): Mail does not split at a non-ASCII
+        // boundary and shows the raw body under the verdict.
+        guard let boundary = params["boundary"], !boundary.isEmpty,
+              boundary.unicodeScalars.allSatisfy({ (0x20 ... 0x7E).contains($0.value) }) else { return nil }
         let delim = [UInt8]("--".utf8) + boundary.unicodeScalars.map { UInt8(truncatingIfNeeded: $0.value) }
         var result: [Range<Int>] = []
         var partStart: Int?

@@ -278,6 +278,19 @@ struct PGPMessageParserTests {
     }
 
     @Test
+    func `A non-ASCII boundary is refused, as Mail cannot split at it`() {
+        for boundary in [[0x62, 0xFF], [0x62, 0xC3, 0xBF], [0x62, 0x01]] as [[UInt8]] {
+            var mime = Data("MIME-Version: 1.0\r\nContent-Type: multipart/signed; boundary=\"".utf8) + boundary
+            mime += Data("\"; protocol=\"application/pgp-signature\"\r\n\r\n--".utf8) + boundary
+            mime += Data("\r\nContent-Type: text/plain\r\n\r\nHello\r\n--".utf8) + boundary
+            mime += Data("\r\nContent-Type: application/pgp-signature\r\n\r\n-----BEGIN PGP SIGNATURE-----\r\n".utf8)
+            mime += Data("fakesig==\r\n-----END PGP SIGNATURE-----\r\n--".utf8) + boundary +
+                Data("--\r\nAttacker\r\n".utf8)
+            #expect(parser.parse(mime) == nil, "\(boundary)")
+        }
+    }
+
+    @Test
     func `PGP-MIME signed body is extracted byte-for-byte including headers and CRLFs`() {
         // RFC 3156 signs the *entire* first part — its headers, body, and
         // exact CRLFs — up to (not including) the CRLF before the boundary.

@@ -244,12 +244,21 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
             case let .inlineSigned(body):
                 let (valid, signer, signerName) = try await GPGXPCClient.shared.verify(body)
                 let banner = valid ? await senderBanner(data, signer: signer, signerName: signerName) : nil
-                return verifiedMessage(data, valid: valid, signer: signer, signerName: signerName, banner: banner)
+                // The verified block as plain text: the top-level transfer
+                // encoding and charset are unsigned, and Mail decoding the block
+                // with them shows text gpg never checked.
+                let shown = valid ? OutgoingMIMEParser.mergingEnvelope(of: data, withEntity: plainEntity(body)) : data
+                return verifiedMessage(shown, valid: valid, signer: signer, signerName: signerName, banner: banner)
 
             case let .mimeSignature(body, sig):
                 let (valid, signer, signerName) = try await GPGXPCClient.shared.verify(body, signature: sig)
                 let banner = valid ? await senderBanner(data, signer: signer, signerName: signerName) : nil
-                return verifiedMessage(data, valid: valid, signer: signer, signerName: signerName, banner: banner)
+                // Mail gets only the bytes gpg verified (as for decrypted mail):
+                // the original's preamble, epilogue and boundaries go to Mail's
+                // own parser, and any way it reads them differently would put
+                // unsigned text under "Signed".
+                let shown = valid ? OutgoingMIMEParser.mergingEnvelope(of: data, withEntity: body) : data
+                return verifiedMessage(shown, valid: valid, signer: signer, signerName: signerName, banner: banner)
             }
         } catch {
             log.error("Decrypt failed")
@@ -500,6 +509,13 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
             context: nil,
             banner: valid ? banner : invalidSignatureBanner,
         )
+    }
+
+    /// `text` as a text/plain entity without transfer encoding. UTF-8 when it
+    /// is valid UTF-8, else Latin-1, which keeps an older client's 8-bit text readable.
+    nonisolated static func plainEntity(_ text: Data) -> Data {
+        let charset = String(data: text, encoding: .utf8) != nil ? "utf-8" : "iso-8859-1"
+        return Data("Content-Type: text/plain; charset=\(charset)\r\n\r\n".utf8) + text
     }
 
     /// Mail does not compare the signer with From itself. For a valid

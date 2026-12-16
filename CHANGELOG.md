@@ -5,13 +5,16 @@ process: [BUILDING.md → Each release](BUILDING.md#each-release).
 
 ## Unreleased
 
-- **Fixed: attacker text could appear under "Signed".** RFC 2046 allows
-  spaces after a MIME boundary line, and Alp accepted them; Mail does not
-  split the message there and shows its raw body instead, text before and
-  after the parts included. Anyone holding a message Bob signed could add
-  their own text and have it shown as signed by Bob. Alp now reads boundary
-  lines exactly as Mail does. Found by a new corpus of tricky messages run
-  through Mail.
+- **Fixed: attacker text could appear under "Signed".** Alp verified the
+  signed part, then handed Mail the whole original message to display. Where
+  Mail's parser read it differently, it showed text nobody signed under
+  "Signed (Bob …)": anyone holding a message Bob signed could add their own
+  text. Three ways worked: spaces after a boundary line, a non-ASCII
+  boundary, and a quoted-printable header on clearsigned mail. Mail now gets
+  only what gpg verified, as for encrypted mail. Found with a new corpus of
+  tricky messages run through Mail. A message with padded or non-ASCII
+  boundary lines is no longer shown as signed (Mail could not display those
+  correctly anyway).
 - **Fixed: Cancel on the passphrase prompt did not stop it.** Mail retries a
   failed decode several times and decodes new mail as it arrives, and every
   attempt asked for the passphrase again: about nine prompts for one message,

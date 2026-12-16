@@ -62,9 +62,10 @@ enum OutgoingMIMEParser {
         guard let (headerEnd, bodyStart) = findHeaderBoundary(in: data) else { return nil }
         let headerData = data.subdata(in: 0 ..< headerEnd)
         let body = data.subdata(in: bodyStart ..< data.count)
-        guard let text = String(data: headerData, encoding: .utf8)
-            ?? String(data: headerData, encoding: .isoLatin1)
-        else { return nil }
+        // Re-emitted in the encoding it was read in: 8-bit Latin-1 headers
+        // would otherwise come back double-encoded.
+        let encoding: String.Encoding = String(data: headerData, encoding: .utf8) != nil ? .utf8 : .isoLatin1
+        guard let text = String(data: headerData, encoding: encoding) else { return nil }
 
         // From the bytes, not the header text: a one-line header block has no
         // internal line break to look at.
@@ -75,7 +76,11 @@ enum OutgoingMIMEParser {
         // in. A line starting with whitespace continues the previous header.
         var routingToContent = false
         var droppingMIMEVersion = false
-        for line in text.components(separatedBy: separator) {
+        // Any line break, a lone CR included: Mail may split there, and a
+        // Content-Type hidden after it in an unsigned header must be dropped
+        // like any other, not ride along in front of verified bytes.
+        let breaks: Set<Character> = ["\r\n", "\n", "\r"]
+        for line in text.split(omittingEmptySubsequences: false, whereSeparator: breaks.contains).map(String.init) {
             let folded = line.first == " " || line.first == "\t"
             if folded {
                 if droppingMIMEVersion {
@@ -98,10 +103,11 @@ enum OutgoingMIMEParser {
         }
 
         // Re-emit with the message's own separator — see detectEOL.
-        var entity = Data(content.joined(separator: separator).utf8)
+        var entity = content.joined(separator: separator).data(using: encoding) ?? Data()
         entity.append(Data((separator + separator).utf8))
         entity.append(body)
-        return Envelope(outerHeaders: Data(outer.joined(separator: separator).utf8), contentEntity: entity)
+        return Envelope(outerHeaders: outer.joined(separator: separator).data(using: encoding) ?? Data(),
+                        contentEntity: entity)
     }
 
     /// The line terminator of the message's first line — CRLF unless that line
@@ -176,7 +182,7 @@ enum OutgoingMIMEParser {
         guard let (headerEnd, _) = findHeaderBoundary(in: entity),
               let lines = headerLines(entity.prefix(headerEnd)),
               lines.allSatisfy({ $0.firstMatch(of: #/^[!-9;-~]+:/#) != nil }),
-              lines.contains(where: { $0.hasPrefix("content-type:") }),
+              lines.contains(where: { $0.hasPrefix("content-") }), // a CTE alone still makes an entity
               let inner = splitEnvelope(entity) else { return nil }
         return inner.contentEntity
     }

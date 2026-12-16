@@ -134,6 +134,46 @@ struct SecurityHandlerDecodeTests {
     }
 
     @Test
+    func `Mail gets the envelope and only the verified bytes`() throws {
+        let original = Data(("From: Bob <bob@x.test>\r\nSubject: s\r\nMIME-Version: 1.0\r\n" +
+                "Content-Type: multipart/signed; boundary=\"b\"\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n" +
+                "Attacker preamble\r\n--b  \r\nContent-Type: text/plain\r\n\r\nSigned text\r\n--b--\r\n").utf8)
+        let signedPart = Data("Content-Type: text/plain\r\n\r\nSigned text".utf8)
+        let block = Data("-----BEGIN PGP SIGNED MESSAGE-----\r\n\r\n=41\r\n".utf8)
+        for (entity, verified) in [(signedPart, "Signed text"), (SecurityHandler.plainEntity(block), "\r\n=41\r\n")] {
+            let shown = try #require(String(
+                data: OutgoingMIMEParser.mergingEnvelope(of: original, withEntity: entity), encoding: .utf8,
+            ))
+            #expect(shown.hasPrefix("From: Bob <bob@x.test>\r\nSubject: s\r\n"))
+            #expect(shown.contains(verified))
+            for unsigned in ["Attacker", "multipart/signed", "quoted-printable", "--b"] {
+                #expect(!shown.contains(unsigned), "\(unsigned)")
+            }
+        }
+        // A Content-Type hidden behind a lone CR in an unsigned header is dropped too.
+        let hidden = Data("From: Bob <bob@x.test>\r\nSubject: s\rContent-Type: text/html\r\n\r\nx".utf8)
+        let merged = String(bytes: OutgoingMIMEParser.mergingEnvelope(of: hidden, withEntity: signedPart),
+                            encoding: .utf8) ?? ""
+        #expect(!merged.contains("text/html"))
+        #expect(merged.contains("Subject: s\r\n"))
+        // 8-bit Latin-1 headers come back as they were, not double-encoded.
+        let latin = Data("From: Jos".utf8) + Data([0xE9]) + Data(" <j@x.test>\r\n\r\nx".utf8)
+        #expect(OutgoingMIMEParser.mergingEnvelope(of: latin, withEntity: signedPart)
+            .starts(with: Data("From: Jos".utf8) + Data([0xE9])))
+        // A signed part with only a transfer encoding is an entity, not text.
+        let qpOnly = Data("Content-Transfer-Encoding: quoted-printable\r\n\r\ncaf=C3=A9".utf8)
+        #expect(!(String(
+            bytes: OutgoingMIMEParser.mergingEnvelope(of: original, withEntity: qpOnly),
+            encoding: .utf8,
+        ) ??
+            "")
+            .contains("charset=utf-8\r\n\r\nContent-Transfer-Encoding"))
+        #expect(SecurityHandler.plainEntity(Data([0x63, 0x61, 0x66, 0xE9])).starts(
+            with: Data("Content-Type: text/plain; charset=iso-8859-1".utf8),
+        ))
+    }
+
+    @Test
     func `the sender is the one mailbox of the one top-level From header`() {
         #expect(SecurityHandler.senderAddress(of: message("From: Bob <Bob@X.test>")) == "bob@x.test")
         #expect(SecurityHandler.senderAddress(of: message("from:bob@x.test")) == "bob@x.test")

@@ -24,7 +24,9 @@ private func gpgCLI(_ arguments: [String]) throws -> String {
 /// Mints a passphrase-less key with the given UID and returns its fingerprint.
 private func mintKey(uid: String, email: String, preferences: [String] = []) throws -> String {
     let status = try gpgCLI([
-        "--batch", "--yes", "--passphrase", "", "--status-fd", "1",
+        // UTF-8 whatever the locale: under a Latin-1 one (the CI runner's) gpg
+        // re-encodes the user ID from Latin-1.
+        "--batch", "--yes", "--utf8-strings", "--passphrase", "", "--status-fd", "1",
     ] + preferences + [
         "--quick-gen-key", "\(uid) <\(email)>", "default", "default", "never",
     ])

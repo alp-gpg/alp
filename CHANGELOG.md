@@ -5,6 +5,8 @@ process: [BUILDING.md → Each release](BUILDING.md#each-release).
 
 ## Unreleased
 
+## 0.9.6
+
 - **Fixed: Mail froze saving an encrypted draft with an attachment.** On
   macOS 27, Mail's message store deadlocked storing such a draft, as it did
   with signed drafts on 26, until Mail was force-quit. Alp no longer saves

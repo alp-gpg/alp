@@ -54,6 +54,9 @@ process: [BUILDING.md → Each release](BUILDING.md#each-release).
   whole: a certified key with a name its owner added later no longer shows
   that name as verified. Signer names lose invisible and direction-changing
   characters and are cut at 64 characters.
+- A name with accents or other non-ASCII letters is stored correctly when you
+  create a key or add a user ID, even if the system's language setting isn't
+  UTF-8 ("Jürgen" was stored as "JÃ¼rgen").
 - Signer names with a "%" or line break in the user ID show as written
   (they showed gpg's escaping, such as "100%25").
 - The update check now rejects an update feed without an expiry date.

@@ -75,14 +75,15 @@ struct GPGKeyLifecycleTests {
     @Test
     func `generates an Ed25519 primary key and parses its fingerprint from KEY_CREATED`() async throws {
         let fingerprint = try await GPGHelper()._generatePrimaryKey(
-            name: "Generated Lifecycle", email: "generated-lifecycle@alp.invalid",
+            name: "Jürgen Lifecycle", email: "generated-lifecycle@alp.invalid",
             comment: nil, expiryDays: 0,
         )
 
         // reload proves the parsed fingerprint denotes a key that actually
         // exists — a KEY_CREATED mis-parse would hand back garbage here.
         let key = try await reload(fingerprint)
-        #expect(key.userIDs.contains { $0.contains("generated-lifecycle@alp.invalid") })
+        // Exact: under a Latin-1 locale gpg stored "JÃ¼rgen".
+        #expect(key.userIDs.contains("Jürgen Lifecycle <generated-lifecycle@alp.invalid>"))
         // `future-default` is what backs the UI's "Ed25519 + Cv25519" label;
         // the curve names are colon-delimited fields in the listing.
         let listing = try colonListing(fingerprint)
@@ -98,13 +99,13 @@ struct GPGKeyLifecycleTests {
 
         try await helper._addUserID(
             fingerprint: fingerprint,
-            name: "Second Identity",
+            name: "Zweite Identität",
             email: "second-uid@alp.invalid",
             comment: nil,
         )
         let withSecond = try await reload(fingerprint)
         #expect(withSecond.userIDs.count == 2)
-        #expect(withSecond.userIDs.contains { $0.contains("second-uid@alp.invalid") })
+        #expect(withSecond.userIDs.contains("Zweite Identität <second-uid@alp.invalid>"))
 
         // uid 2 is the one just added. gpg exits 0 whether or not revuid's
         // prompt sequence still matches, so check the listing, not the exit.

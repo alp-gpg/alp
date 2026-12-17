@@ -145,7 +145,12 @@ actor GPGHelper: NSObject, GPGHelperProtocol {
         guard !gpgPath.isEmpty, FileManager.default.isExecutableFile(atPath: gpgPath) else {
             throw GPGError.gpgNotFound
         }
-        return try await Self.execute(path: gpgPath, args: args, input: input, timeout: timeout)
+        // gpg reads names in arguments and on stdin in the locale's charset and
+        // stores them as UTF-8: under a Latin-1 one, "Jürgen" became "JÃ¼rgen".
+        // Alp always passes UTF-8.
+        return try await Self.execute(
+            path: gpgPath, args: ["--display-charset", "utf-8"] + args, input: input, timeout: timeout,
+        )
     }
 
     /// Runs `path` off the cooperative pool and bridges the result back.

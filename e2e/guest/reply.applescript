@@ -15,11 +15,11 @@ on run argv
 			keystroke "f" using {shift down, command down}
 			delay 3
 			-- Focus starts in To and moves only with Tab. Here the tab order runs
-			-- through the Encrypt and Sign buttons before the body: stop at the body.
+			-- through the toolbar buttons before the body (five on 27): stop at the body.
 			keystroke (item 4 of argv)
 			delay 0.5
 			set inBody to false
-			repeat 8 times
+			repeat 15 times
 				keystroke tab
 				delay 0.3
 				if role of (value of attribute "AXFocusedUIElement") is "AXWebArea" then

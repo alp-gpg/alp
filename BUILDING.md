@@ -130,6 +130,10 @@ updates — keep an offline backup (not in the repo).
 
 ### Each release
 
+Run the end-to-end suite on both golden images first: `scripts/e2e.sh`
+(macOS 27) and `ALP_E2E_GOLDEN=alp-e2e-26-golden2 scripts/e2e.sh` (macOS 26,
+the oldest supported release). See [e2e/README.md](e2e/README.md).
+
 Condense the `Unreleased` section of `CHANGELOG.md` into `RELEASE_NOTES` (it
 becomes the `notes` field of `release.json`; without it the feed ships "Bug
 fixes and improvements."), then move those entries under the new version

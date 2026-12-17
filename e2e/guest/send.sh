@@ -10,7 +10,7 @@ osascript -e "tell application \"System Events\" to tell process \"Mail\" to exi
 t1=$(osascript ~/e2e/toggle.applescript "$subject" 'digitally sign' "$sign"); echo "$t1"
 t2=$(osascript ~/e2e/toggle.applescript "$subject" 'encrypt' "$enc"); echo "$t2"
 case "$t1 $t2" in *missing*|*MISMATCH*) echo 'ABORTED: toggles not as wanted, not sending'; exit 0 ;; esac
-osascript ~/e2e/send.applescript "$subject" >/dev/null
+osascript ~/e2e/send.applescript "$subject"
 if [ -n "$file" ]; then
     exec /usr/bin/python3 ~/e2e/check_sent.py "$subject" "$marker" "$text" "$(shasum -a 256 "$file" | cut -d' ' -f1)"
 elif [ -n "$text" ]; then

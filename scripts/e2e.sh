@@ -16,7 +16,7 @@ set -euo pipefail
 {
 cd "$(dirname "$0")/.."
 
-GOLDEN=${ALP_E2E_GOLDEN:-alp-e2e-26-golden2}
+GOLDEN=${ALP_E2E_GOLDEN:-alp-e2e-27-golden}
 KEY=${ALP_E2E_KEY:-$HOME/.config/alp-e2e/id_ed25519}
 TEAM=${APPLE_TEAM_ID:-3G6WR6H4M5}
 # The golden image registered the helper for this build number; reusing it
@@ -173,15 +173,20 @@ out=$(vm "osascript ~/e2e/compose.applescript 'E2E S4 no key' x nokey@alp.test >
     osascript ~/e2e/discard.applescript 'E2E S4 no key'" || true)
 expect "S4 encrypt unavailable without the recipient's key" "$out" "encrypt value=0 enabled=false"
 alive S4
-# draft <subject> <sign on|off> <encrypt on|off> [imap]: save a draft (from the
-# IMAP account with "imap"), wait past one autosave, and count files holding
-# its body in plaintext under ~/Library/Mail and on the IMAP server, and the
-# server's PGP-encrypted copies of it.
+# draft <subject> <sign on|off> <encrypt on|off> [pop|imap [bare]]: save a
+# draft with a small attachment (none with "bare"; from the IMAP account with
+# "imap"), wait past one autosave, and count files holding its body in
+# plaintext under ~/Library/Mail and on the IMAP server, and the server's
+# PGP-encrypted copies of it. Then print Alp's refusals to save it and discard
+# it. Mail's message store froze storing an encoded draft with an attachment.
 draft() {
-    local from=":"
+    local from=":" attach="osascript ~/e2e/paste.applescript '$1' /Users/admin/e2e/small.dat ''"
     [ "${4:-}" = imap ] && from="osascript ~/e2e/from.applescript '$1' 'Alice IMAP – alice-imap@alp.test'"
-    vm "osascript ~/e2e/compose.applescript '$1' 'marker-$1' bob@alp.test >/dev/null
+    [ "${5:-}" = bare ] && attach=":"
+    vm "[ -f ~/e2e/small.dat ] || head -c 10000 /dev/urandom > ~/e2e/small.dat
+        osascript ~/e2e/compose.applescript '$1' 'marker-$1' bob@alp.test >/dev/null
         $from
+        $attach
         osascript ~/e2e/toggle.applescript '$1' 'digitally sign' $2
         osascript ~/e2e/toggle.applescript '$1' encrypt $3
         osascript -e 'tell application \"System Events\" to tell process \"Mail\"' \
@@ -197,9 +202,12 @@ draft() {
 out=$(draft "E2E S7 control" off off)
 expect "S7 control: a plain draft is stored" "$out" "plaintext_copies=1"
 alive S7
+# Mail froze storing an encrypted draft with an attachment (macOS 27): Alp
+# refuses to encode such a draft, so Mail stores none.
 out=$(draft "E2E S7 draft" on on)
 expect "S7 encrypt was on" "$out" "encrypt value=1"
 expect "S7 no plaintext copy of an encrypted draft" "$out" "plaintext_copies=0"
+expect "S7 Alp says the draft isn't saved" "$out" "Encrypted drafts with attachments aren't saved"
 alive S7
 # Mail's message store deadlocked autosaving a signed draft; Alp now leaves
 # sign-only drafts unsigned.
@@ -212,10 +220,13 @@ out=$(draft "E2E S12 control" off off imap)
 expect "S12 drafts from the IMAP account" "$out" "from: Alice IMAP"
 refuse "S12 control: a plain draft reaches the IMAP server" "$out" "server_copies=0"
 alive S12
-out=$(draft "E2E S12 draft" on on imap)
+# Without an attachment it is stored encrypted, replacing the plaintext copy
+# Mail saved when Sign was turned on before Encrypt.
+out=$(draft "E2E S12 draft" on on imap bare)
 expect "S12 encrypt was on" "$out" "encrypt value=1"
 expect "S12 no plaintext copy of an encrypted draft on the server" "$out" "server_copies=0"
 refuse "S12 Mail stores it encrypted instead" "$out" "server_encrypted=0"
+refuse "S12 no refusal without an attachment" "$out" "aren't saved"
 expect "S12 none on disk either" "$out" "plaintext_copies=0"
 alive S12
 out=$(draft "E2E S13 signed draft" on off imap)

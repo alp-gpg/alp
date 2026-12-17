@@ -19,7 +19,7 @@
   <key>EmailAddress</key><string>alice@alp.test</string>
   <key>IncomingMailServerHostName</key><string>127.0.0.1</string>
   <key>IncomingMailServerPortNumber</key><integer>1110</integer>
-  <key>IncomingMailServerUseSSL</key><false/>
+  <key>IncomingMailServerUseSSL</key><true/>
   <key>IncomingMailServerAuthentication</key><string>EmailAuthPassword</string>
   <key>IncomingMailServerUsername</key><string>test</string>
   <key>IncomingPassword</key><string>test</string>

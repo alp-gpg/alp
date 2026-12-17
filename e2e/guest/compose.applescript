@@ -4,7 +4,7 @@
 -- `make new outgoing message` keeps both toggles disabled.
 -- Keyboard focus in a compose window moves only with Tab: setting AXFocused
 -- or clicking a field leaves it where it was. So fields are filled in Tab
--- order, To → Cc → (Bcc, when shown) → Subject → body.
+-- order, To → Cc → (Bcc, when shown) → Subject → (on 27: toolbar buttons) → body.
 on bccShown()
 	tell application "System Events" to tell process "Mail"
 		return exists (first text field of window "New Message" whose name is "Bcc:")
@@ -62,7 +62,18 @@ on run argv
 			keystroke tab
 		end if
 		keystroke subj
-		keystroke tab -- into the body
+		-- Into the body. On macOS 27 the Tab order passes the toolbar buttons
+		-- first: stop at the body.
+		set inBody to false
+		repeat 15 times
+			keystroke tab
+			delay 0.3
+			if role of (value of attribute "AXFocusedUIElement") is "AXWebArea" then
+				set inBody to true
+				exit repeat
+			end if
+		end repeat
+		if not inBody then error "compose: the message body never got focus"
 		keystroke bodyText
 		-- An autocorrect panel would capture all events (and every later
 		-- AppleEvent); the golden image disables autocorrect, this is a backstop.

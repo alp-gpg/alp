@@ -12,16 +12,24 @@ if [ ! -f $D/leaf.crt ]; then
     printf 'subjectAltName=DNS:openpgpkey.alp.test,DNS:alp.test\nextendedKeyUsage=serverAuth\n' > ext
     openssl x509 -req -in leaf.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out leaf.crt -days 2 -extfile ext 2>/dev/null
     # Changing trust settings asks for the password in a dialog, even with
-    # sudo: run it in the GUI session and answer the dialog.
+    # sudo: run it in the GUI session and answer the dialog (twice on macOS 27).
     sudo -n launchctl asuser "$(id -u)" sudo -u "$(id -un)" /usr/bin/security add-trusted-cert -r trustRoot \
         -k ~/Library/Keychains/login.keychain-db $D/ca.crt </dev/null >$D/trust.log 2>&1 &
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
+    # Answer dialogs until security exits; after 30 s give up, so an unanswered
+    # dialog fails the K checks instead of hanging the run. pgrep, not
+    # kill -0: the job is root's sudo.
+    for _ in $(seq 1 30); do
         sleep 1
+        pgrep -f "security add-trusted-cert" >/dev/null || break
+        # By role, not position: macOS 27 nests the fields in a group and
+        # leaves the buttons unnamed. Return presses the default button.
         osascript -e 'tell application "System Events" to tell process "SecurityAgent"' \
-            -e 'set value of text field 2 of window 1 to "admin"' \
-            -e 'click button "Update Settings" of window 1' -e 'end tell' >/dev/null 2>&1 && break
+            -e 'try' -e 'set f to first text field of group 1 of window 1 whose subrole is "AXSecureTextField"' \
+            -e 'on error' -e 'set f to first text field of window 1 whose subrole is "AXSecureTextField"' -e 'end try' \
+            -e 'set value of f to "admin"' -e 'set frontmost to true' -e 'set focused of f to true' \
+            -e 'keystroke return' -e 'end tell' >/dev/null 2>&1 && sleep 1
     done
-    wait
+    sudo -n pkill -f "security add-trusted-cert -r trustRoot -k $HOME" 2>/dev/null
     grep -q openpgpkey.alp.test /etc/hosts || sudo -n sh -c 'echo "127.0.0.1 openpgpkey.alp.test alp.test" >> /etc/hosts'
     sudo -n dscacheutil -flushcache; sudo -n killall -HUP mDNSResponder
 fi

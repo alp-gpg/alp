@@ -146,7 +146,8 @@ def inline(subject, mode):
     return envelope("Bob Test <bob@alp.test>", subject, "text/plain; charset=utf-8", crlf(out))
 
 
-LONG_UID = "Bob Test bob@alp.test" + "　" * 60 + " <long@evil.test>"
+# Not Bob's address in the name: gpg's search for bob@alp.test would match it.
+LONG_UID = "Bob Test" + "　" * 60 + " <long@evil.test>"
 
 LEAK = "http://127.0.0.1:8099/leak?"  # the scenario's listener logs any hit
 

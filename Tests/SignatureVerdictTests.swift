@@ -123,4 +123,13 @@ struct SignatureVerdictTests {
         // \xc3\xa9 is UTF-8 for 'é'.
         #expect(await GPGHelper.testDecodeColonField(#"Jos\xc3\xa9"#) == "José")
     }
+
+    @Test
+    func `status-line escapes keep the UTF-8 around them`() async {
+        let helper = GPGHelper()
+        let status = "[GNUPG:] GOODSIG \(Self.keyid) Ju\u{308}rgen (100%25) %zz <j@x>\n"
+        let name = await helper.testSignatureVerdict(status).displayName
+        // Scalars, not ==: String equality would accept a precomposed "ü".
+        #expect(name.map { Array($0.unicodeScalars) } == Array("Ju\u{308}rgen (100%) %zz <j@x>".unicodeScalars))
+    }
 }

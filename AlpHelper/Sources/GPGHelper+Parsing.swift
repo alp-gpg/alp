@@ -120,7 +120,7 @@ extension GPGHelper {
                 signerKeyID = args.first
                 // Status lines percent-escape "%" and control characters.
                 let escaped = args.dropFirst().joined(separator: " ")
-                let name = escaped.removingPercentEncoding ?? escaped
+                let name = Self.decodeStatusField(escaped)
                 if !name.isEmpty {
                     displayName = name
                 }
@@ -161,19 +161,32 @@ extension GPGHelper {
     /// mis-parses. Escapes are decoded to raw bytes then read back as UTF-8 so
     /// multi-byte sequences (e.g. `\xc3\xa9` → "é") survive.
     static func decodeColonField(_ field: String) -> String {
-        guard field.contains("\\x") else { return field }
+        decodeHexEscapes(field, prefix: "\\x")
+    }
+
+    /// Decodes status-line escaping (`%XX`, for `%` and control bytes) the same
+    /// way. Not `removingPercentEncoding`: on the macOS 27.0 CI runner it read
+    /// the UTF-8 of a decomposed "ü" next to an escape as Latin-1.
+    static func decodeStatusField(_ field: String) -> String {
+        decodeHexEscapes(field, prefix: "%")
+    }
+
+    private static func decodeHexEscapes(_ field: String, prefix: String) -> String {
+        guard field.contains(prefix) else { return field }
+        let marker = Array(prefix.utf8)
+        let text = Array(field.utf8)
         var bytes: [UInt8] = []
-        let scalars = Array(field.unicodeScalars)
         var i = 0
-        while i < scalars.count {
-            if scalars[i] == "\\", i + 3 < scalars.count, scalars[i + 1] == "x",
-               let hi = Character(scalars[i + 2]).hexDigitValue,
-               let lo = Character(scalars[i + 3]).hexDigitValue
+        while i < text.count {
+            let end = i + marker.count
+            if end + 1 < text.count, Array(text[i ..< end]) == marker,
+               let hi = Character(UnicodeScalar(text[end])).hexDigitValue,
+               let lo = Character(UnicodeScalar(text[end + 1])).hexDigitValue
             {
                 bytes.append(UInt8(hi * 16 + lo))
-                i += 4
+                i = end + 2
             } else {
-                bytes.append(contentsOf: Array(String(scalars[i]).utf8))
+                bytes.append(text[i])
                 i += 1
             }
         }

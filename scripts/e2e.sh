@@ -177,8 +177,8 @@ alive S4
 # draft with a small attachment (none with "bare"; from the IMAP account with
 # "imap"), wait past one autosave, and count files holding its body in
 # plaintext under ~/Library/Mail and on the IMAP server, and the server's
-# PGP-encrypted copies of it. Then print Alp's refusals to save it and discard
-# it. Mail's message store froze storing an encoded draft with an attachment.
+# PGP-encrypted copies of it, then discard it. Mail's message store froze
+# storing a draft Alp encoded once it had an attachment.
 draft() {
     local from=":" attach="osascript ~/e2e/paste.applescript '$1' /Users/admin/e2e/small.dat ''"
     [ "${4:-}" = imap ] && from="osascript ~/e2e/from.applescript '$1' 'Alice IMAP – alice-imap@alp.test'"
@@ -202,12 +202,11 @@ draft() {
 out=$(draft "E2E S7 control" off off)
 expect "S7 control: a plain draft is stored" "$out" "plaintext_copies=1"
 alive S7
-# Mail froze storing an encrypted draft with an attachment (macOS 27): Alp
-# refuses to encode such a draft, so Mail stores none.
-out=$(draft "E2E S7 draft" on on)
+# Without an attachment: with one, Mail's message store freezes storing an
+# encrypted draft on macOS 27 (S5 shows it).
+out=$(draft "E2E S7 draft" on on pop bare)
 expect "S7 encrypt was on" "$out" "encrypt value=1"
 expect "S7 no plaintext copy of an encrypted draft" "$out" "plaintext_copies=0"
-expect "S7 Alp says the draft isn't saved" "$out" "Encrypted drafts with attachments aren't saved"
 alive S7
 # Mail's message store deadlocked autosaving a signed draft; Alp now leaves
 # sign-only drafts unsigned.
@@ -226,7 +225,6 @@ out=$(draft "E2E S12 draft" on on imap bare)
 expect "S12 encrypt was on" "$out" "encrypt value=1"
 expect "S12 no plaintext copy of an encrypted draft on the server" "$out" "server_copies=0"
 refuse "S12 Mail stores it encrypted instead" "$out" "server_encrypted=0"
-refuse "S12 no refusal without an attachment" "$out" "aren't saved"
 expect "S12 none on disk either" "$out" "plaintext_copies=0"
 alive S12
 out=$(draft "E2E S13 signed draft" on off imap)

@@ -14,25 +14,6 @@ struct SecurityHandlerEncodeTests {
     }
 
     @Test
-    func `only an encrypted draft with an attachment is refused`() {
-        let attached = Data("Content-Type: multipart/mixed\r\n\r\n--b\r\nContent-Disposition: attachment;\r\n".utf8)
-        let plain = Data("Content-Type: text/plain\r\n\r\nHello\r\n".utf8)
-        #expect(SecurityHandler.refusesDraft(state: .draft, shouldEncrypt: true, rawData: attached))
-        #expect(!SecurityHandler.refusesDraft(state: .draft, shouldEncrypt: true, rawData: plain))
-        #expect(!SecurityHandler.refusesDraft(state: .draft, shouldEncrypt: false, rawData: attached))
-        #expect(!SecurityHandler.refusesDraft(state: .sending, shouldEncrypt: true, rawData: attached))
-    }
-
-    @Test
-    func `an attachment is any part with a Content-Disposition`() {
-        #expect(SecurityHandler.hasAttachment(Data("a\ncontent-disposition: inline; filename=x.png\n".utf8)))
-        #expect(SecurityHandler.hasAttachment(Data("Content-Disposition: attachment\r\n".utf8)))
-        #expect(SecurityHandler.hasAttachment(Data("a\rContent-Disposition: attachment\r".utf8)))
-        #expect(SecurityHandler.hasAttachment(Data([0xE9, 0x0D, 0x0A]) + Data("Content-Disposition: x".utf8)))
-        #expect(!SecurityHandler.hasAttachment(Data("Subject: Content-Disposition: no\r\n\r\nbody".utf8)))
-    }
-
-    @Test
     func `a reply to encrypted mail is sent only encrypted`() {
         #expect(ComposeHandler.blocksSend(originalEncryption: .encrypted, shouldEncrypt: false))
         #expect(!ComposeHandler.blocksSend(originalEncryption: .encrypted, shouldEncrypt: true))

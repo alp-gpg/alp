@@ -68,12 +68,32 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
 
     // MARK: – MEMessageEncoder
 
-    /// Whether to sign this message now. A sign-only draft is passed through
-    /// unsigned: it is plaintext either way and is signed when sent, and Mail's
-    /// message store deadlocks on autosaving a `multipart/signed` draft (seen on
-    /// macOS 26.6). An encrypted draft is still signed and encrypted.
-    nonisolated static func signsNow(state: MEMessageState, shouldSign: Bool, shouldEncrypt: Bool) -> Bool {
-        shouldSign && (shouldEncrypt || state != .draft)
+    /// Mail's message store deadlocks saving a draft Alp encoded once it has an
+    /// attachment: Mail freezes until force-quit (a `multipart/signed` draft on
+    /// macOS 26.6, an encrypted one on 27, signed or not). So drafts are never
+    /// signed: a sign-only draft is plaintext either way and is signed when
+    /// sent. And an encrypted draft with an attachment is refused rather than
+    /// stored in plaintext: Mail shows the error and saves nothing; the message
+    /// is encrypted on send. Without one it is stored encrypted, which also
+    /// replaces a plaintext copy autosaved before Encrypt was turned on.
+    nonisolated static func signsNow(state: MEMessageState, shouldSign: Bool) -> Bool {
+        shouldSign && state != .draft
+    }
+
+    nonisolated static func refusesDraft(state: MEMessageState, shouldEncrypt: Bool, rawData: Data?) -> Bool {
+        state == .draft && shouldEncrypt && hasAttachment(rawData ?? Data())
+    }
+
+    /// Mail gives an attachment a Content-Disposition header and the text parts
+    /// none. Body text that happens to start a line with one only costs a
+    /// refused draft.
+    nonisolated static func hasAttachment(_ rawData: Data) -> Bool {
+        // Latin-1 maps every byte, so this never fails on 8-bit bodies. Literal:
+        // otherwise "\n" never matches inside a "\r\n" grapheme.
+        guard let text = String(bytes: rawData, encoding: .isoLatin1).map({ "\n" + $0 }) else { return false }
+        return ["\n", "\r"].contains {
+            text.range(of: $0 + "content-disposition:", options: [.caseInsensitive, .literal]) != nil
+        }
     }
 
     nonisolated func getEncodingStatus(
@@ -161,10 +181,17 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
         // Sign/encrypt decision = Mail's native security UI (source of truth).
         // The popover only contributes the signer key + inline-PGP choice.
         let shouldEncrypt = composeContext.shouldEncrypt
-        let shouldSign = Self.signsNow(
-            state: message.state, shouldSign: composeContext.shouldSign, shouldEncrypt: shouldEncrypt,
-        )
+        let shouldSign = Self.signsNow(state: message.state, shouldSign: composeContext.shouldSign)
         nonisolated(unsafe) let handler = completionHandler
+        if Self.refusesDraft(state: message.state, shouldEncrypt: shouldEncrypt, rawData: rawData) {
+            handler(MEMessageEncodingResult(encodedMessage: nil, signingError: nil, encryptionError: Self.mailKitError(
+                code: 0,
+                description: String(
+                    localized: "Encrypted drafts with attachments aren't saved: Mail can freeze while storing one. The message is encrypted when you send it.",
+                ),
+            )))
+            return
+        }
 
         Task.detached {
             let (signerFP, useInlinePGP) = await MainActor.run {

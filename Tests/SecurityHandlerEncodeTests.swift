@@ -7,11 +7,29 @@ struct SecurityHandlerEncodeTests {
     private let raw = Data("To: a@b.co\r\nSubject: s\r\nContent-Type: text/plain\r\n\r\nbody\r\n".utf8)
 
     @Test
-    func `a sign-only draft is not signed, an encrypted draft and a sent message are`() {
-        #expect(!SecurityHandler.signsNow(state: .draft, shouldSign: true, shouldEncrypt: false))
-        #expect(SecurityHandler.signsNow(state: .draft, shouldSign: true, shouldEncrypt: true))
-        #expect(SecurityHandler.signsNow(state: .sending, shouldSign: true, shouldEncrypt: false))
-        #expect(!SecurityHandler.signsNow(state: .sending, shouldSign: false, shouldEncrypt: true))
+    func `a draft is never signed, a sent message is`() {
+        #expect(!SecurityHandler.signsNow(state: .draft, shouldSign: true))
+        #expect(SecurityHandler.signsNow(state: .sending, shouldSign: true))
+        #expect(!SecurityHandler.signsNow(state: .sending, shouldSign: false))
+    }
+
+    @Test
+    func `only an encrypted draft with an attachment is refused`() {
+        let attached = Data("Content-Type: multipart/mixed\r\n\r\n--b\r\nContent-Disposition: attachment;\r\n".utf8)
+        let plain = Data("Content-Type: text/plain\r\n\r\nHello\r\n".utf8)
+        #expect(SecurityHandler.refusesDraft(state: .draft, shouldEncrypt: true, rawData: attached))
+        #expect(!SecurityHandler.refusesDraft(state: .draft, shouldEncrypt: true, rawData: plain))
+        #expect(!SecurityHandler.refusesDraft(state: .draft, shouldEncrypt: false, rawData: attached))
+        #expect(!SecurityHandler.refusesDraft(state: .sending, shouldEncrypt: true, rawData: attached))
+    }
+
+    @Test
+    func `an attachment is any part with a Content-Disposition`() {
+        #expect(SecurityHandler.hasAttachment(Data("a\ncontent-disposition: inline; filename=x.png\n".utf8)))
+        #expect(SecurityHandler.hasAttachment(Data("Content-Disposition: attachment\r\n".utf8)))
+        #expect(SecurityHandler.hasAttachment(Data("a\rContent-Disposition: attachment\r".utf8)))
+        #expect(SecurityHandler.hasAttachment(Data([0xE9, 0x0D, 0x0A]) + Data("Content-Disposition: x".utf8)))
+        #expect(!SecurityHandler.hasAttachment(Data("Subject: Content-Disposition: no\r\n\r\nbody".utf8)))
     }
 
     @Test

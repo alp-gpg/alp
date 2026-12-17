@@ -5,6 +5,14 @@ process: [BUILDING.md → Each release](BUILDING.md#each-release).
 
 ## Unreleased
 
+- **Fixed: Mail froze saving an encrypted draft with an attachment.** On
+  macOS 27, Mail's message store deadlocked storing such a draft, as it did
+  with signed drafts on 26, until Mail was force-quit. Alp no longer saves
+  an encrypted draft that has an attachment: Mail says the draft isn't saved
+  each time it tries, and the message is encrypted when you send it. Such a
+  draft is lost if Mail crashes and doesn't sync to your other devices, and a
+  copy Mail saved before you turned Encrypt on stays in plaintext. Encrypted
+  drafts without attachments are still saved encrypted, now unsigned.
 - **Fixed: one old recipient key could make Alp sign with SHA-1.** When
   signing an encrypted message, gpg picked the digest from the recipients'
   preferences, so a single key listing only SHA-1 made the whole message

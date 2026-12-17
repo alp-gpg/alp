@@ -14,6 +14,20 @@ struct SecurityHandlerEncodeTests {
     }
 
     @Test
+    func `a fresh draft of Alp's own is left undecoded, until the window passes`() {
+        let armor = "-----BEGIN PGP MESSAGE-----\r\n\r\nhQEMA\(UUID().uuidString)\r\n-----END PGP MESSAGE-----\r\n"
+        let now = Date()
+        FreshDrafts.record(Data("Subject: d\r\nContent-Type: multipart/encrypted\r\n\r\n\(armor)".utf8), now: now)
+        // As Mail stores it: other headers, bare LF line endings.
+        let stored = Data("X-Mail: 1\nSubject: d\n\n\(armor.replacingOccurrences(of: "\r\n", with: "\n"))".utf8)
+        #expect(FreshDrafts.contains(stored, now: now.addingTimeInterval(5)))
+        #expect(!FreshDrafts.contains(stored, now: now.addingTimeInterval(FreshDrafts.window + 1)))
+        let other = "-----BEGIN PGP MESSAGE-----\nhQEMA\(UUID().uuidString)\n-----END PGP MESSAGE-----\n"
+        #expect(!FreshDrafts.contains(Data(other.utf8), now: now))
+        #expect(!FreshDrafts.contains(Data("Subject: plain\r\n\r\nhello\r\n".utf8), now: now))
+    }
+
+    @Test
     func `a reply to encrypted mail is sent only encrypted`() {
         #expect(ComposeHandler.blocksSend(originalEncryption: .encrypted, shouldEncrypt: false))
         #expect(!ComposeHandler.blocksSend(originalEncryption: .encrypted, shouldEncrypt: true))

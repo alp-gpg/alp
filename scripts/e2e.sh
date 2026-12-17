@@ -202,9 +202,9 @@ draft() {
 out=$(draft "E2E S7 control" off off)
 expect "S7 control: a plain draft is stored" "$out" "plaintext_copies=1"
 alive S7
-# Without an attachment: with one, Mail's message store freezes storing an
-# encrypted draft on macOS 27 (S5 shows it).
-out=$(draft "E2E S7 draft" on on pop bare)
+# Mail decodes a draft while storing it; on macOS 27 its message store froze
+# when the decoded draft had an attachment, so Alp leaves a fresh one undecoded.
+out=$(draft "E2E S7 draft" on on)
 expect "S7 encrypt was on" "$out" "encrypt value=1"
 expect "S7 no plaintext copy of an encrypted draft" "$out" "plaintext_copies=0"
 alive S7
@@ -214,6 +214,23 @@ out=$(draft "E2E S8 signed draft" on off)
 expect "S8 sign was on" "$out" "digitally sign value=1"
 expect "S8 the draft is stored" "$out" "plaintext_copies=1"
 alive S8
+# Alp leaves a draft undecoded while Mail stores it: opened after that minute,
+# it must decrypt, attachment and all.
+s14="E2E S14 reopen"
+out=$(vm "osascript ~/e2e/compose.applescript '$s14' marker-s14 bob@alp.test >/dev/null
+    osascript ~/e2e/paste.applescript '$s14' /Users/admin/e2e/small.dat ''
+    osascript ~/e2e/toggle.applescript '$s14' encrypt on
+    osascript -e 'tell application \"System Events\" to tell process \"Mail\"' \
+        -e 'click menu item \"Save\" of menu \"File\" of menu bar 1' -e 'delay 5' \
+        -e 'perform action \"AXRaise\" of window \"$s14\"' -e 'keystroke \"w\" using command down' -e 'end tell'
+    sleep 65
+    osascript -e 'tell application \"Mail\"' -e 'set m to first message of drafts mailbox whose subject is \"$s14\"' \
+        -e 'set r to \"reopened: \" & (content of m) & \" / \" & (name of every mail attachment of m as text)' \
+        -e 'delete m' -e 'return r' -e 'end tell'" 2>&1 || true)
+expect "S14 encrypt was on" "$out" "encrypt value=1"
+expect "S14 the draft decrypts when opened later" "$out" "reopened: marker-s14"
+expect "S14 with its attachment" "$out" "small.dat"
+alive S14
 # The same on an IMAP account, where Mail stores drafts on the server.
 out=$(draft "E2E S12 control" off off imap)
 expect "S12 drafts from the IMAP account" "$out" "from: Alice IMAP"

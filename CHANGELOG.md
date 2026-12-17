@@ -7,11 +7,12 @@ process: [BUILDING.md → Each release](BUILDING.md#each-release).
 
 ## 0.9.6
 
-- **Known issue on macOS 27: Mail freezes saving an encrypted draft with an
-  attachment**, until it is force-quit. Mail saves the draft while you write
-  and again when you send, so encrypted mail with attachments cannot be sent
-  reliably there. Drafts are no longer signed; an encrypted draft is still
-  stored encrypted.
+- **Fixed: Mail froze saving an encrypted draft with an attachment** on
+  macOS 27, until it was force-quit. Mail decrypts a draft while it stores
+  it, and storing the decrypted attachment deadlocked its message store. Alp
+  now leaves a draft it has just encrypted undecoded while Mail stores it;
+  opened later, the draft decrypts as usual (opened within a minute of saving,
+  it shows encrypted). Drafts are no longer signed.
 - **Fixed: one old recipient key could make Alp sign with SHA-1.** When
   signing an encrypted message, gpg picked the digest from the recipients'
   preferences, so a single key listing only SHA-1 made the whole message

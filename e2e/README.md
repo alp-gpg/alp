@@ -30,15 +30,16 @@ run on GitHub-hosted runners: they cannot host macOS VMs.
 | S2  | send   | sign only → `multipart/signed` that verifies                                                                                                                                       |
 | S3  | send   | Bcc recipient → three recipients, the Bcc key ID hidden                                                                                                                            |
 | S4  | send   | encrypt is unavailable when a recipient has no key                                                                                                                                 |
-| S5  | send   | 2 MB attachment + non-ASCII text arrive intact, encrypted and signed (fails on macOS 27: Mail freezes storing the encrypted draft)                                                 |
+| S5  | send   | 2 MB attachment + non-ASCII text arrive intact, encrypted and signed                                                                                                               |
 | S6  | send   | a reply to encrypted mail is refused while Encrypt is off (Mail keeps the toggle's last state), then sent encrypted                                                                |
-| S7  | send   | a draft composed with Encrypt on is never stored in plaintext (no attachment: with one, Mail freezes on 27)                                                                        |
+| S7  | send   | a draft with an attachment composed with Encrypt on is never stored in plaintext, and Mail stays responsive (on 27 it froze decoding such a draft while storing it)                |
 | S8  | send   | a signed draft with an attachment is stored unsigned and Mail stays responsive (its message store deadlocked on signed drafts)                                                     |
 | S9  | send   | a forward of encrypted mail is refused while Encrypt is off, then sent encrypted                                                                                                   |
 | S10 | send   | Send Anyway on that refusal sends the reply signed, in plaintext, as the user chose                                                                                                |
 | S11 | send   | a reply to inline-PGP encrypted mail is refused while Encrypt is off, then sent encrypted                                                                                          |
 | S12 | send   | IMAP account: a plain draft reaches the server; with Encrypt on, a draft without an attachment reaches it only encrypted, replacing the plaintext copy saved before Encrypt was on |
 | S13 | send   | IMAP account: a sign-only draft is stored on the server unsigned and Mail stays responsive                                                                                         |
+| S14 | send   | an encrypted draft with an attachment, reopened after Mail stored it, decrypts with its attachment                                                                                 |
 | K1  | keys   | Find Key gets a recipient's key from WKD (over TLS the system validates); Import turns Encrypt on                                                                                  |
 | K2  | keys   | WKD serves a key without the looked-up address: refused, nothing imported                                                                                                          |
 | K3  | keys   | WKD serves two keys claiming the address: refused, nothing imported                                                                                                                |

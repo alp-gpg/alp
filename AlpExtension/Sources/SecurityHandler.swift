@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import MailKit
 import os.log
@@ -40,6 +41,8 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
     // MARK: – MEMessageDecoder
 
     nonisolated func decodedMessage(forMessageData data: Data) -> MEDecodedMessage? {
+        // Mail is storing a draft Alp just encrypted: see FreshDrafts.
+        if FreshDrafts.contains(data) { return nil }
         let sema = DispatchSemaphore(value: 0)
         nonisolated(unsafe) var decoded: MEDecodedMessage?
         let parser = parser
@@ -156,6 +159,7 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
     ) {
         // Extract all needed values synchronously before the async boundary.
         let rawData = message.rawData
+        let state = message.state
         let recipientEmails = message.allRecipientAddresses.map { $0.addressString ?? $0.rawString }
         let bccEmails = message.bccAddresses.map { $0.addressString ?? $0.rawString }
         let contextID = composeContext.contextID
@@ -187,6 +191,7 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
                     useInlinePGP: useInlinePGP,
                     selfFingerprint: encryptToSelf ? signerFP : nil,
                 )
+                if state == .draft, shouldEncrypt { FreshDrafts.record(encoded.rawData) }
                 handler(MEMessageEncodingResult(
                     encodedMessage: encoded, signingError: nil, encryptionError: nil,
                 ))
@@ -656,5 +661,47 @@ final class SecurityHandler: NSObject, MEMessageSecurityHandler {
             code: code,
             userInfo: [NSLocalizedDescriptionKey: description],
         )
+    }
+}
+
+/// Ciphertexts of the drafts Alp encrypted in the last minute. Mail decodes a
+/// draft while it stores it, and on macOS 27 its message store deadlocks when
+/// the decoded draft has an attachment: Spotlight writes the attachment out
+/// while the store holds its lock, until Mail is force-quit. So the decoder
+/// leaves a fresh draft of its own undecoded; Mail decrypts it as usual when
+/// the draft is opened later (opened within the minute, it shows encrypted).
+enum FreshDrafts {
+    nonisolated static let window: TimeInterval = 60
+    private nonisolated static let lock = NSLock()
+    private nonisolated(unsafe) static var seen: [Data: Date] = [:]
+
+    nonisolated static func record(_ message: Data, now: Date = .now) {
+        guard let key = key(message) else { return }
+        lock.withLock {
+            seen = seen.filter { now.timeIntervalSince($0.value) < window }
+            seen[key] = now
+        }
+    }
+
+    nonisolated static func contains(_ message: Data, now: Date = .now) -> Bool {
+        // Prune here too, so every decode after the minute takes this exit.
+        let none = lock.withLock {
+            seen = seen.filter { now.timeIntervalSince($0.value) < window }
+            return seen.isEmpty
+        }
+        guard !none, let key = key(message) else { return false }
+        return lock.withLock { seen[key] != nil }
+    }
+
+    /// SHA-256 of the armored ciphertext without whitespace: Mail rewrites
+    /// headers and may change line endings when it stores the draft.
+    private nonisolated static func key(_ message: Data) -> Data? {
+        guard let begin = message.range(of: Data("-----BEGIN PGP MESSAGE-----".utf8)),
+              let end = message.range(
+                  of: Data("-----END PGP MESSAGE-----".utf8),
+                  in: begin.upperBound ..< message.endIndex,
+              )
+        else { return nil }
+        return Data(SHA256.hash(data: message[begin.lowerBound ..< end.upperBound].filter { $0 > 0x20 }))
     }
 }
